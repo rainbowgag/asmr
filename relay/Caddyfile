@@ -1,0 +1,29 @@
+# OpenAI 中转（部署在美国 VPS）
+# 只接受来自 ALLOWED_IPS（香港服务器）且携带 RELAY_TOKEN 的请求；
+# 真正的 OpenAI 密钥只保存在本机，由这里替换后转发。
+{$RELAY_DOMAIN} {
+	@allowed {
+		remote_ip {$ALLOWED_IPS}
+		header Authorization "Bearer {$RELAY_TOKEN}"
+	}
+	handle @allowed {
+		request_body {
+			max_size 50MB
+		}
+		reverse_proxy https://api.openai.com {
+			header_up Host api.openai.com
+			header_up Authorization "Bearer {$OPENAI_API_KEY}"
+			header_up -X-Forwarded-For
+			header_up -X-Real-IP
+			header_up -X-Forwarded-Host
+			transport http {
+				response_header_timeout 10m
+				read_timeout 10m
+				write_timeout 10m
+			}
+		}
+	}
+	handle {
+		respond "forbidden" 403
+	}
+}

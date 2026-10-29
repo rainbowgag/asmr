@@ -1,0 +1,25 @@
+# OpenAI 中转（直通模式，部署在美国 VPS）
+# 只接受来自 ALLOWED_IPS（香港服务器）的请求，原样转发 Authorization 头；
+# OpenAI 密钥仍只保存在 ASMR 系统里（加密存储），本机不保存任何密钥。
+{$RELAY_DOMAIN} {
+	@allowed remote_ip {$ALLOWED_IPS}
+	handle @allowed {
+		request_body {
+			max_size 50MB
+		}
+		reverse_proxy https://api.openai.com {
+			header_up Host api.openai.com
+			header_up -X-Forwarded-For
+			header_up -X-Real-IP
+			header_up -X-Forwarded-Host
+			transport http {
+				response_header_timeout 10m
+				read_timeout 10m
+				write_timeout 10m
+			}
+		}
+	}
+	handle {
+		respond "forbidden" 403
+	}
+}

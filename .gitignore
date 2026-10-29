@@ -1,0 +1,17 @@
+.env
+.env.*
+!.env.example
+secrets/
+backups/
+**/__pycache__/
+*.pyc
+.pytest_cache/
+node_modules/
+*.tar.gz
+*.partial
+*.key
+*.pem
+*.cer
+cookies*.txt
+relay/.env
+relay/panel/data/

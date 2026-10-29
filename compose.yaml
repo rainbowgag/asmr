@@ -1,0 +1,124 @@
+# ASMR 自动生产系统 — Docker Compose
+# Start everything with ./deploy/install.sh (first time) or ./deploy/upgrade.sh.
+name: asmr
+
+x-app: &app
+  image: asmr-autopub:${APP_VERSION:-current}
+  build: { context: ., dockerfile: Dockerfile }
+  restart: unless-stopped
+  env_file: .env
+  environment:
+    DATABASE_URL: postgresql+psycopg://asmr:${POSTGRES_PASSWORD}@db:5432/asmr
+    MASTER_KEY_FILE: /run/secrets/master_key
+  volumes:
+    - appdata:/data
+    - ./plugins:/data/plugins:ro
+    - ./secrets/master_key:/run/secrets/master_key:ro
+  depends_on:
+    db: { condition: service_healthy }
+  logging: &logging
+    driver: json-file
+    options: { max-size: "20m", max-file: "7" }
+  stop_grace_period: 60s
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: asmr
+      POSTGRES_DB: asmr
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      TZ: UTC
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U asmr -d asmr"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    logging: *logging
+    shm_size: 256mb
+
+  web:
+    <<: *app
+    command: ["web"]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8000/api/v1/healthz || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  scheduler:
+    <<: *app
+    command: ["scheduler"]
+    profiles: ["run"]
+
+  recorder:
+    <<: *app
+    command: ["recorder"]
+    profiles: ["run"]
+    stop_grace_period: 40s      # lets FFmpeg close the current segment cleanly
+
+  worker:
+    <<: *app
+    command: ["worker"]
+    profiles: ["run"]
+    # To reserve CPU for recording on a small VPS, add e.g.  cpus: "3"  (see README)
+
+  publisher:
+    <<: *app
+    command: ["publisher"]
+    profiles: ["run"]
+
+  notifier:
+    <<: *app
+    command: ["notifier"]
+    profiles: ["run"]
+
+  # Remote Chromium (Selkies) for YouTube Studio etc.  Not published on any
+  # port: reachable only through Caddy at /browser/ after the panel login.
+  browser:
+    image: lscr.io/linuxserver/chromium:latest
+    restart: unless-stopped
+    profiles: ["run"]
+    environment:
+      PUID: "1000"
+      PGID: "1000"
+      TZ: ${TZ:-Asia/Shanghai}
+      SUBFOLDER: /browser/
+      TITLE: 远程浏览器
+      HARDEN_DESKTOP: "true"          # no terminal / sudo / file transfer in the web desktop
+      LC_ALL: zh_CN.UTF-8
+      CHROME_CLI: "--lang=zh-CN https://studio.youtube.com"
+    volumes:
+      - browser_config:/config      # keeps the Google sign-in between restarts
+    shm_size: 1gb
+    mem_limit: 1536m
+    cpus: "1.5"
+    logging: *logging
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+      - "${ADMIN_PORT:-8443}:8443"
+    environment:
+      DOMAIN: ${DOMAIN}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      web: { condition: service_healthy }
+    logging: *logging
+
+volumes:
+  browser_config:
+  pgdata:
+  appdata:
+  caddy_data:
+  caddy_config:

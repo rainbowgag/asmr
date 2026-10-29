@@ -1,0 +1,69 @@
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+
+from .api import auth, channels, douyin, jobs, settings as settings_api, sources, system, templates
+from .api.deps import (APIError, api_error_handler, http_error_handler, request_id, unhandled_error_handler,
+                       validation_error_handler)
+from .config import get_settings
+from .security import _fernet
+
+log = logging.getLogger("web")
+
+CSP = ("default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; "
+       "script-src 'self'; connect-src 'self'; font-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; "
+       "form-action 'self' https://accounts.google.com")
+
+
+def create_app() -> FastAPI:
+    s = get_settings()
+    s.ensure_dirs()
+    _fernet()   # fail fast if the master key is missing
+    app = FastAPI(title="ASMR 自动生产系统", docs_url=None, redoc_url=None, openapi_url="/api/v1/openapi.json")
+
+    @app.middleware("http")
+    async def _mw(request: Request, call_next):
+        request.state.request_id = request_id()
+        resp = await call_next(request)
+        resp.headers["X-Request-ID"] = request.state.request_id
+        resp.headers.setdefault("Content-Security-Policy", CSP)
+        resp.headers["X-Content-Type-Options"] = "nosniff"
+        resp.headers["Referrer-Policy"] = "same-origin"
+        resp.headers["X-Frame-Options"] = "DENY"
+        resp.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+        if request.url.path.startswith("/api/"):
+            resp.headers.setdefault("Cache-Control", "no-store")
+        return resp
+
+    app.add_exception_handler(APIError, api_error_handler)
+    app.add_exception_handler(HTTPException, http_error_handler)
+    app.add_exception_handler(RequestValidationError, validation_error_handler)
+    app.add_exception_handler(Exception, unhandled_error_handler)
+
+    for r in (auth.router, douyin.router, sources.router, templates.router, jobs.router, channels.router, settings_api.router,
+              system.router):
+        app.include_router(r)
+
+    static = s.static_dir
+    if static.exists():
+        app.mount("/static", StaticFiles(directory=static), name="static")
+
+        @app.get("/", include_in_schema=False)
+        def index():
+            return FileResponse(static / "index.html", headers={"Cache-Control": "no-cache"})
+
+    @app.api_route("/api/{rest:path}", methods=["GET", "POST", "PUT", "DELETE", "PATCH"], include_in_schema=False)
+    def api_404(rest: str, request: Request):
+        return JSONResponse({"code": "not_found", "message": "接口不存在", "retryable": False,
+                             "request_id": request.state.request_id}, status_code=404)
+
+    return app
+
+
+app = create_app()

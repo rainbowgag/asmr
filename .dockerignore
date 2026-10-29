@@ -1,0 +1,12 @@
+.env
+secrets/
+backups/
+plugins/
+relay/
+docs/
+**/__pycache__
+**/*.pyc
+backend/tests/
+frontend/tests/
+*.zip
+*.tar.gz

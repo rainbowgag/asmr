@@ -1,0 +1,23 @@
+# 美国 VPS 的 80/443 已被其他服务（nginx / xray）占用时使用：
+# 复用 acme.sh 已签发的 m.yaml.uk 证书，监听 18443，只放行香港服务器，原样转发 Authorization。
+# 启动：docker run -d --name relay-caddy --restart unless-stopped --network host \
+#   -v /root/relay/Caddyfile.us:/etc/caddy/Caddyfile:ro -v /root/.acme.sh/m.yaml.uk_ecc:/certs:ro caddy:2
+# 证书由 acme.sh 续期后需执行 docker restart relay-caddy 才会加载新证书。
+{
+	admin off
+	auto_https off
+}
+https://m.yaml.uk:18443 {
+	tls /certs/fullchain.cer /certs/m.yaml.uk.key
+	@a remote_ip 154.12.17.159
+	handle @a {
+		reverse_proxy https://api.openai.com {
+			header_up Host api.openai.com
+			header_up -X-Forwarded-For
+			header_up -X-Real-IP
+		}
+	}
+	handle {
+		respond "forbidden" 403
+	}
+}

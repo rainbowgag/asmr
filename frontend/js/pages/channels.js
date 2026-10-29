@@ -1,0 +1,83 @@
+import { html, useState, useEffect, get, post, put, del, Btn, Badge, Field, Switch, TagInput, useApi, toast } from '../lib.js';
+
+const OAUTH_MSG = {
+  ok: ['ok', '授权成功，请核对下面的频道 ID 与名称后点击“确认绑定”。'],
+  denied: ['warn', '你取消了授权。'],
+  bad_state: ['err', '授权会话已过期或无效，请重新点击授权。'],
+  no_channel: ['err', '该 Google 账号下没有 YouTube 频道。'],
+  no_refresh: ['err', 'Google 没有返回长期令牌。请到 Google 账号“第三方访问”里移除本应用后重新授权。'],
+  error: ['err', '授权失败'],
+};
+
+const CATEGORIES = [['22', '人物与博客'], ['24', '娱乐'], ['10', '音乐'], ['26', '方法与风格'], ['27', '教育']];
+
+function ChannelCard({ c, onChange }) {
+  const [v, setV] = useState({ ...c });
+  const [test, setTest] = useState(null);
+  const set = (k, x) => setV({ ...v, [k]: x });
+  const save = async () => { onChange(await put(`/channels/${c.id}`, {
+    publish_mode: v.publish_mode, publish_slots: v.publish_slots, daily_limit: v.daily_limit, timezone: v.timezone,
+    category_id: v.category_id, description_template: v.description_template, default_tags: v.default_tags,
+    notify_emails: v.notify_emails, enabled: v.enabled })); toast('已保存', 'ok'); };
+  return html`<div class="card">
+    <h2>${c.title || '（未命名频道）'} <span class="mono muted small">${c.yt_channel_id}</span>
+      <${Badge} s=${c.auth_status === 'ok' ? 'ok' : c.auth_status === 'AUTH_REQUIRED' ? 'invalid' : 'unauthorized'} label=${c.auth_status === 'ok' ? '已授权' : c.auth_status === 'AUTH_REQUIRED' ? '需重新授权' : '未授权'} />
+      ${!c.confirmed && c.authorized && html`<span class="badge b-warn">待确认</span>`}<span class="spacer"></span>
+      ${!c.confirmed && c.authorized && html`<${Btn} kind="primary" sm onClick=${async () => onChange(await post(`/channels/${c.id}/confirm`))}>确认绑定<//>`}
+      <${Btn} sm onClick=${async () => { setTest(null); try { setTest({ ok: true, ...(await post(`/channels/${c.id}/test`)) }); } catch (e) { setTest({ ok: false, error: e.message }); } }}>测试连接<//>
+      <a class="btn sm" href=${`/api/v1/oauth/youtube/start?channel_pk=${c.id}`}>重新授权</a>
+    </h2>
+    ${c.last_error && html`<div class="notice err">${c.last_error}</div>`}
+    ${test && html`<div class=${'notice ' + (test.ok ? 'ok' : 'err')}>${test.ok ? `令牌有效 · 长视频上传资格：${test.long_uploads || '未知'}${test.long_uploads && test.long_uploads !== 'allowed' ? '（超过 15 分钟的视频需要先在 YouTube 完成手机验证）' : ''}` : test.error}</div>`}
+    <div class="fields-3">
+      <${Field} label="发布方式"><select value=${v.publish_mode} onChange=${(e) => set('publish_mode', e.target.value)}>
+        <option value="private">保持私享（人工发布）</option><option value="scheduled">定时公开</option><option value="public">处理完成后立即公开</option></select><//>
+      <${Field} label="每日最多公开" hint="超出部分自动顺延"><input type="number" min="1" value=${v.daily_limit} onInput=${(e) => set('daily_limit', +e.target.value)} /><//>
+      <${Field} label="频道时区"><input value=${v.timezone} onInput=${(e) => set('timezone', e.target.value)} /><//>
+    </div>
+    <${Field} label="定时公开时间点" hint="HH:MM，可多个；冲突时顺延到下一个可用时段"><${TagInput} value=${v.publish_slots} onChange=${(x) => set('publish_slots', x)} placeholder="20:00" /><//>
+    <div class="fields-2">
+      <${Field} label="视频分类"><select value=${v.category_id} onChange=${(e) => set('category_id', e.target.value)}>${CATEGORIES.map(([k, l]) => html`<option value=${k}>${l}</option>`)}</select><//>
+      <${Field} label="频道通知邮箱（留空用全局）"><${TagInput} value=${v.notify_emails} onChange=${(x) => set('notify_emails', x)} placeholder="name@example.com" /><//>
+    </div>
+    <${Field} label="默认标签"><${TagInput} value=${v.default_tags} onChange=${(x) => set('default_tags', x)} /><//>
+    <${Field} label="描述模板（留空使用系统默认）" hint="可用 {title} {duration_minutes} {hashtags} {tags}"><textarea value=${v.description_template} onInput=${(e) => set('description_template', e.target.value)} /><//>
+    <div class="row"><${Switch} checked=${v.enabled} onChange=${(x) => set('enabled', x)} label="启用该频道" /><span class="spacer" style="flex:1"></span>
+      <${Btn} kind="danger" onClick=${async () => { if (confirm('解除绑定会删除该频道的授权令牌。确定？')) { await del(`/channels/${c.id}`); onChange(null); } }}>解除绑定<//>
+      <${Btn} kind="primary" onClick=${save}>保存<//></div>
+  </div>`;
+}
+
+export function Channels({ query }) {
+  const { data, reload } = useApi('/channels');
+  const [cid, setCid] = useState('');
+  const [secret, setSecret] = useState('');
+  if (!data) return html`<div class="muted">加载中…</div>`;
+  const o = data.oauth;
+  const msg = query.oauth && OAUTH_MSG[query.oauth];
+  const copy = (t) => { navigator.clipboard?.writeText(t); toast('已复制'); };
+  return html`
+    <div class="topbar"><h1>频道</h1><span class="spacer"></span>
+      ${o.client_id_set && o.client_secret_set && html`<a class="btn primary" href="/api/v1/oauth/youtube/start">+ 授权 YouTube 频道</a>`}</div>
+    ${msg && html`<div class=${'notice ' + msg[0]}>${msg[1]}${query.msg ? '：' + query.msg : ''}</div>`}
+    <div class="card"><h2>Google OAuth 客户端 ${o.client_id_set && o.client_secret_set ? html`<span class="badge b-ok">已配置</span>` : html`<span class="badge b-warn">未配置</span>`}</h2>
+      <ol class="small" style="margin-top:0;padding-left:18px;color:var(--text-2)">
+        <li>在 Google Cloud Console 创建项目并启用 <b>YouTube Data API v3</b>。</li>
+        <li>配置 OAuth 同意屏幕，添加作用域 youtube.upload 与 youtube；测试阶段把你的 Google 账号加入测试用户。</li>
+        <li>创建“Web 应用”类型的 OAuth 客户端，填写下面两个地址（必须完全一致）。</li>
+        <li>把客户端 ID 和密钥填到这里，然后点击右上角授权。</li>
+      </ol>
+      <div class="kv" style="margin-bottom:12px">
+        <div>已获授权的重定向 URI</div><div class="row"><code>${o.redirect_uri}</code><${Btn} sm onClick=${() => copy(o.redirect_uri)}>复制<//></div>
+        <div>已获授权的 JavaScript 来源</div><div class="row"><code>${o.javascript_origin}</code><${Btn} sm onClick=${() => copy(o.javascript_origin)}>复制<//></div>
+      </div>
+      <div class="notice warn">注意：Google 规定 2020 年 7 月 28 日之后创建、且未通过 YouTube API 审核的项目，上传的视频会被锁定为私享。要自动公开，需要在 Google Cloud 提交 YouTube API 合规审核。未过审前，系统会把视频正常上传为私享并提示。</div>
+      <div class="fields-2">
+        <${Field} label="客户端 ID"><input value=${cid} onInput=${(e) => setCid(e.target.value)} placeholder=${o.client_id_set ? '已设置（输入可替换）' : 'xxxx.apps.googleusercontent.com'} /><//>
+        <${Field} label="客户端密钥"><input type="password" value=${secret} onInput=${(e) => setSecret(e.target.value)} placeholder=${o.client_secret_set ? '已设置（输入可替换）' : 'GOCSPX-...'} autocomplete="off" /><//>
+      </div>
+      <${Btn} kind="primary" disabled=${!cid} onClick=${async () => { await put('/channels/oauth-client', { client_id: cid, client_secret: secret || null }); setCid(''); setSecret(''); reload(); toast('已保存', 'ok'); }}>保存客户端<//>
+    </div>
+    ${data.items.length === 0 ? html`<div class="card"><div class="empty">还没有绑定频道</div></div>` :
+      data.items.map((c) => html`<${ChannelCard} key=${c.id + c.auth_status + c.confirmed} c=${c} onChange=${() => reload()} />`)}`;
+}

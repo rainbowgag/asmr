@@ -1,0 +1,55 @@
+{
+	servers {
+		timeouts {
+			read_header 30s
+			idle 5m
+		}
+	}
+}
+
+(app) {
+	request_body {
+		max_size 20GB
+	}
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		-Server
+	}
+	# remote browser: only for a logged-in panel session
+	redir /browser /browser/
+	handle /browser/* {
+		forward_auth web:8000 {
+			uri /api/v1/auth/forward
+			# the auth check is a plain GET: do not forward the websocket upgrade
+			header_up -Connection
+			header_up -Upgrade
+		}
+		reverse_proxy browser:3000 {
+			flush_interval -1
+			transport http {
+				read_timeout 0
+				write_timeout 0
+			}
+		}
+	}
+	handle {
+		reverse_proxy web:8000 {
+			flush_interval -1
+			transport http {
+				read_timeout 0
+				write_timeout 0
+				response_header_timeout 15m
+			}
+		}
+	}
+}
+
+# Standard port: daily use and the Google OAuth callback.
+{$DOMAIN} {
+	import app
+}
+
+# Management port from the execution plan (https://DOMAIN:8443).
+{$DOMAIN}:8443 {
+	import app
+}

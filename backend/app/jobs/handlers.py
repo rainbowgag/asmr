@@ -1,0 +1,973 @@
+"""Stage handlers.  Each takes (job_id, heartbeat) and returns an Outcome or
+raises Retryable / Blocked / Fatal.  Handlers are idempotent: they check
+completion evidence (files + hashes + DB records) before redoing work, so a
+restart in the middle of any stage resumes without duplicating effort."""
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import os
+import shutil
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+from sqlalchemy import func, select, update
+from sqlalchemy.exc import IntegrityError
+
+from .. import settings_store
+from ..config import get_settings
+from ..core import titles as T
+from ..core.geometry import LayoutError, resolve_layout
+from ..core.selection import select_ranges
+from ..db import session_scope, utcnow
+from ..media.ffmpeg import Cancelled, FFmpegError, sha256_file
+from ..media.frames import best_frame, collect_frames
+from ..media.qc import residual_speech_check, technical_check
+from ..media.render import (EncodeParams, Part, concat_parts, mix_bgm, part_done, plan_parts, render_outro_part,
+                            render_part)
+from ..media.vad import VadConfig
+from ..models import (AIRequest, Asset, Channel, Exclusion, Job, LiveSource, Publication, RangeReservation,
+                      RecordingSession, TemplateVersion, TitleRecord)
+from ..notify import alerts
+from ..security import decrypt, encrypt
+from . import material
+from . import states as S
+from .system import disk_free_gb, mem_available_mb
+
+log = logging.getLogger(__name__)
+US = 1_000_000
+
+
+# ------------------------------------------------------------- helpers ---
+def work_dir(job_id: int) -> Path:
+    d = get_settings().jobs_dir / f"job_{job_id:06d}"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _write_json_atomic(path: Path, data) -> None:
+    tmp = path.with_suffix(path.suffix + ".partial")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2, default=str))
+    os.replace(tmp, path)
+
+
+def _snapshot(job: Job) -> dict:
+    return job.config_snapshot or {}
+
+
+def _cancel_check(hb):
+    return (lambda: hb.should_stop()) if hb is not None else None
+
+
+# ===================================================== WAITING_MATERIAL ===
+def _plan_short(db, job: Job, src: LiveSource, snap: dict) -> S.Outcome:
+    """A Short: one speech-free clip (default 18 s) from recent recordings."""
+    pc = snap.get("pipeline") or settings_store.get(db, "pipeline")
+    sh = {**settings_store.get(db, "shorts"), **(snap.get("shorts") or {})}
+    clip_us = int(float(sh.get("clip_seconds", 18)) * US)
+    pad_us = int(float(pc.get("speech_pad_s", 0.7)) * US)
+    since = utcnow() - timedelta(days=int(sh.get("lookback_days", 3)))
+    used: dict[int, list] = {}
+    for other in db.scalars(select(Job).where(Job.source_id == src.id, Job.kind == "short", Job.id != job.id,
+                                              (Job.hold.is_(None)) | (Job.hold != S.CANCELED))):
+        for pc_ in ((other.output or {}).get("plan") or {}).get("pieces", []):
+            used.setdefault(int(pc_["session_id"]), []).append((int(pc_["start_us"]), int(pc_["end_us"])))
+    cands = material.short_candidates(db, src.id, pad_us, clip_us, since, used)
+    if not cands:
+        return S.Outcome.wait(1800, f"最近 {sh.get('lookback_days', 3)} 天的录像里没有足够长的无人声片段"
+                                    f"（需要 {clip_us / US:.0f} 秒）")
+    length, sid, a, b = cands[0]
+    start = a + (length - clip_us) // 2          # middle of the longest quiet span
+    pieces = [{"order": 0, "source_id": src.id, "session_id": sid, "start_us": start, "end_us": start + clip_us}]
+    wd = work_dir(job.id)
+    plan = {"pieces": pieces, "total_us": clip_us, "short_version": False, "kind": "short", "job_id": job.id,
+            "source_id": src.id, "template_version_id": job.template_version_id, "created_at": utcnow().isoformat()}
+    _write_json_atomic(wd / "selection.json", plan)
+    job.work_dir = str(wd)
+    return S.Outcome.advance(S.PLANNED, f"Shorts 片段：{clip_us / US:.0f} 秒",
+                             plan={"pieces": pieces, "total_us": clip_us, "short_version": False},
+                             selection_sha256=sha256_file(wd / "selection.json"))
+
+
+def handle_waiting_material(job_id: int, hb) -> S.Outcome:
+    with session_scope() as db:
+        job = db.get(Job, job_id)
+        src = db.get(LiveSource, job.source_id)
+        snap = _snapshot(job)
+        if job.kind == "short":
+            return _plan_short(db, job, src, snap)
+        pc = dict(snap.get("pipeline") or settings_store.get(db, "pipeline"))
+        live_pc = settings_store.get(db, "pipeline")
+        for k in ("shortfall_policy", "short_min_seconds"):   # follow the current setting, also for waiting jobs
+            pc[k] = live_pc.get(k, pc.get(k))
+        target_us = int(pc["target_seconds"]) * US
+        tiers = pc.get("selection_tiers", [300, 120, 60])
+        pad_us = int(float(pc.get("speech_pad_s", 0.7)) * US)
+        after_stream = pc.get("decision_mode") == "after_stream"
+        cands, stats = material.candidates_for_source(db, src.id, pad_us, ended_only=after_stream,
+                                                      min_len_us=min(tiers) * US)
+        live_now = stats["active_sessions"] > 0 or src.state in ("LIVE", "RECORDING")
+        buffer_us = int(pc.get("material_buffer_seconds", 3900)) * US
+        have = stats["usable_ge_min_us"]
+
+        allow_short = False
+        if have < buffer_us:
+            short_ok = (pc.get("shortfall_policy") == "short_after_end" and not live_now
+                        and have >= int(pc.get("short_min_seconds", 1800)) * US)
+            if not short_ok:
+                return S.Outcome.wait(300, f"素材不足：可用 {have / US / 60:.1f} 分钟，需要缓冲 "
+                                           f"{buffer_us / US / 60:.0f} 分钟", material=stats)
+            allow_short = True
+
+        res = select_ranges(cands, target_us, tiers_s=tiers, max_segments=int(pc.get("max_segments", 30)),
+                            allow_short=allow_short, min_total_us=int(pc.get("short_min_seconds", 1800)) * US)
+        if not res.ok:
+            return S.Outcome.wait(300, f"暂不能规划：{res.reason}", material=stats)
+        try:
+            material.reserve(db, job.id, res)
+        except material.ReservationConflict:
+            raise S.Retryable("reservation_conflict", "素材已被其他任务预留，稍后重新规划", delay_s=30)
+
+        wd = work_dir(job.id)
+        plan = res.to_json()
+        plan.update({"job_id": job.id, "source_id": src.id, "template_version_id": job.template_version_id,
+                     "created_at": utcnow().isoformat(), "target_us": target_us, "short_version": allow_short})
+        _write_json_atomic(wd / "selection.json", plan)   # immutable evidence
+        job.work_dir = str(wd)
+        return S.Outcome.advance(S.PLANNED, f"已选 {len(res.pieces)} 段，共 {res.total_us / US / 60:.1f} 分钟",
+                                 plan={"pieces": plan["pieces"], "total_us": res.total_us,
+                                       "short_version": allow_short},
+                                 selection_sha256=sha256_file(wd / "selection.json"))
+
+
+def handle_planned(job_id: int, hb) -> S.Outcome:
+    """Map pieces onto files and freeze the part list."""
+    with session_scope() as db:
+        job = db.get(Job, job_id)
+        pieces = job.output["plan"]["pieces"]
+        media = material.media_for_sessions(db, {p["session_id"] for p in pieces})
+        enc = EncodeParams.from_settings(_snapshot(job).get("encode") or settings_store.get(db, "encode"))
+        try:
+            parts = plan_parts(pieces, media, enc.fps)
+        except FFmpegError as e:
+            # material vanished (deleted/corrupt): release and re-plan -- but never
+            # loop: the same selection would fail again immediately.
+            fails = int((job.output or {}).get("map_failures", 0)) + 1
+            job.output = {**(job.output or {}), "map_failures": fails}
+            db.execute(update(RangeReservation).where(RangeReservation.job_id == job.id,
+                                                      RangeReservation.state == "reserved")
+                       .values(state="released"))
+            map_error = str(e)
+            parts = None
+        if parts is None and fails < 3:
+            return S.Outcome(next_stage=S.WAITING_MATERIAL, note=f"素材映射失败，重新规划: {map_error}")
+    if parts is None:
+        raise S.Blocked("material_mapping", f"素材映射连续失败 {fails} 次：{map_error}", "job_failed")
+    with session_scope() as db:
+        job = db.get(Job, job_id)
+        wd = Path(job.work_dir or work_dir(job.id))
+        _write_json_atomic(wd / "parts.json", [p.to_json() for p in parts])
+        return S.Outcome.advance(S.RENDERING, f"{len(parts)} 个合成片段",
+                                 parts_count=len(parts),
+                                 expected_us=sum(p.duration_us for p in parts))
+
+
+# ============================================================ RENDERING ===
+def _load_render_inputs(db, job: Job):
+    tv = db.get(TemplateVersion, job.template_version_id)
+    if tv is None:
+        raise S.Blocked("template_missing", "任务引用的模板版本不存在", "job_failed")
+    spec = tv.spec
+    parts = [Part(**p) for p in json.loads((Path(job.work_dir) / "parts.json").read_text())]
+    if not parts:
+        raise S.Fatal("no_parts", "没有可合成的片段")
+    try:
+        layout = resolve_layout(spec, parts[0].src_w, parts[0].src_h)
+    except LayoutError as e:
+        raise S.Blocked("layout", f"模板与素材尺寸不匹配：{e}", "job_failed")
+    if any((p.src_w, p.src_h) != (parts[0].src_w, parts[0].src_h) for p in parts):
+        # resolution changed mid-way: per-part layouts
+        pass
+    ids = {layout.background_asset_id} | {s.asset_id for s in layout.stickers}
+    ids.discard(None)
+    asset_paths = {}
+    for aid in ids:
+        a = db.get(Asset, aid)
+        if a is None or a.deleted_at is not None or not Path(a.path).exists():
+            raise S.Blocked("asset_missing", f"模板素材 #{aid} 缺失", "job_failed")
+        asset_paths[aid] = a.path
+    fade = int((spec.get("audio_policy") or {}).get("boundary_fade_ms", 20))
+    bgm = None
+    if spec.get("bgm"):
+        b = spec["bgm"]
+        a = db.get(Asset, b["asset_id"])
+        if a is None or a.deleted_at is not None or not Path(a.path).exists():
+            raise S.Blocked("asset_missing", f"背景音乐 #{b['asset_id']} 缺失", "job_failed")
+        bgm = {"path": a.path, "volume": float(b.get("volume", 0.3)), "fade_out_s": float(b.get("fade_out_s", 3.0))}
+    outro = None
+    if spec.get("outro"):
+        a = db.get(Asset, spec["outro"]["asset_id"])
+        if a is None or a.deleted_at is not None or not Path(a.path).exists():
+            raise S.Blocked("asset_missing", f"片尾视频 #{spec['outro']['asset_id']} 缺失", "job_failed")
+        outro = a.path
+    bgm = (bgm, outro)
+    return spec, parts, layout, asset_paths, fade, bgm
+
+
+def handle_rendering(job_id: int, hb) -> S.Outcome:
+    with session_scope() as db:
+        job = db.get(Job, job_id)
+        enc = EncodeParams.from_settings(_snapshot(job).get("encode") or settings_store.get(db, "encode"))
+        spec, parts, layout, asset_paths, fade, (bgm, outro) = _load_render_inputs(db, job)
+        disk_cfg = settings_store.get(db, "disk")
+    wd = Path(job.work_dir)
+    parts_dir = wd / "parts"
+    parts_dir.mkdir(exist_ok=True)
+    total = sum(p.duration_us for p in parts)
+
+    # resource guards: never start a render that cannot finish
+    need_gb = total / US / 3600 * 2.0 * 2 * float(disk_cfg.get("reserve_factor", 1.5))  # parts + final ~2 GB/h each
+    free = disk_free_gb()
+    if free < need_gb + float(disk_cfg.get("min_free_gb", 10)):
+        return S.Outcome.wait(600, f"磁盘空间不足：剩余 {free:.1f} GB，需要约 {need_gb:.1f} GB + 安全余量")
+    if mem_available_mb() < 400:
+        return S.Outcome.wait(120, "内存压力过高，暂缓合成")
+
+    done_us, recs = 0, []
+    for p in parts:
+        if hb.should_stop():
+            raise Cancelled("cancelled")
+        rec = part_done(parts_dir, p.idx)
+        if rec is None:
+            def prog(f, _base=done_us, _d=p.duration_us):
+                hb.set_progress((_base + f * _d) / total * 0.95)
+            try:
+                rec = render_part(p, layout, asset_paths, enc, fade if p.fade_in or p.fade_out else 0,
+                                  parts_dir, cancel_check=_cancel_check(hb), on_progress=prog)
+            except FFmpegError as e:
+                raise S.Retryable("render_failed", f"片段 {p.idx} 合成失败: {e}")
+        recs.append(rec)
+        done_us += p.duration_us
+        hb.set_progress(done_us / total * 0.95)
+
+    paths = [r["path"] for r in recs]
+    full_us = total
+    if outro:
+        try:
+            orec = render_outro_part(outro, parts_dir, layout.canvas_w, layout.canvas_h, enc,
+                                     cancel_check=_cancel_check(hb))
+        except FFmpegError as e:
+            raise S.Retryable("outro_failed", f"片尾处理失败: {e}")
+        paths.append(orec["path"])
+        full_us = total + int(orec["duration_us"])
+    final = wd / "final.mp4"
+    raw = wd / "final_raw.mp4" if bgm else final
+    try:
+        concat_parts(paths, raw, enc, cancel_check=_cancel_check(hb), total_us=full_us)
+    except FFmpegError as e:
+        raise S.Retryable("concat_failed", f"拼接失败: {e}")
+    info = {"speech_us": total}           # the speech check covers the live material, not the outro
+    if bgm:
+        # QC listens to the raw track (music would be mistaken for voices);
+        # the uploaded file carries the music (which stops before the outro).
+        try:
+            mix_bgm(raw, bgm["path"], final, enc, full_us, volume=bgm["volume"], fade_out_s=bgm["fade_out_s"],
+                    music_us=total, cancel_check=_cancel_check(hb))
+        except FFmpegError as e:
+            raise S.Retryable("bgm_failed", f"混入背景音乐失败: {e}")
+        info["speech_path"] = str(raw)
+    extras = [x for x, on in (("背景音乐", bgm), ("片尾", outro)) if on]
+    return S.Outcome.advance(S.QC, "合成完成" + (f"（含{'、'.join(extras)}）" if extras else ""),
+                             final={"path": str(final), "sha256": sha256_file(final), "size": final.stat().st_size,
+                                    "expected_us": full_us, **info})
+
+
+# =================================================================== QC ===
+def _output_to_session(parts: list[Part], t_out: int) -> tuple[int, int] | None:
+    acc = 0
+    for p in parts:
+        if acc <= t_out < acc + p.duration_us:
+            return p.session_id, p.session_start_us + (t_out - acc)
+        acc += p.duration_us
+    return None
+
+
+def handle_qc(job_id: int, hb) -> S.Outcome:
+    with session_scope() as db:
+        job = db.get(Job, job_id)
+        snap = _snapshot(job)
+        enc = EncodeParams.from_settings(snap.get("encode") or settings_store.get(db, "encode"))
+        qc = snap.get("qc") or settings_store.get(db, "qc")
+        vad_cfg = snap.get("vad") or settings_store.get(db, "vad")
+        src = db.get(LiveSource, job.source_id)
+        thr = float(src.vad_threshold or vad_cfg.get("threshold", 0.5))
+        max_ratio = float(src.qc_speech_ratio or 0.02)
+        final_info = job.output.get("final") or {}
+        tv = db.get(TemplateVersion, job.template_version_id) if job.template_version_id else None
+        canvas = ((tv.spec if tv else {}) or {}).get("canvas") or {}
+        if canvas.get("width") and canvas.get("height"):   # portrait templates render 1080x1920
+            enc.width, enc.height = int(canvas["width"]), int(canvas["height"])
+    final = Path(final_info.get("path", ""))
+    if not final.exists() or sha256_file(final) != final_info.get("sha256"):
+        return S.Outcome(next_stage=S.RENDERING, note="成片缺失或校验不符，重新合成")
+
+    rep = technical_check(final, int(final_info["expected_us"]), enc,
+                          tolerance_s=float(qc.get("duration_tolerance_s", 1.0)),
+                          decode_check=qc.get("decode_check", "full"), cancel_check=_cancel_check(hb))
+    if not rep["ok"]:
+        # bad render: drop parts and render again (counts as an attempt)
+        shutil.rmtree(Path(job.work_dir) / "parts", ignore_errors=True)
+        final.unlink(missing_ok=True)
+        raise S.Retryable("qc_technical", "技术质检未通过: " + "; ".join(rep["problems"]))
+
+    cfg = VadConfig(threshold=thr, neg_threshold_delta=float(vad_cfg.get("neg_threshold_delta", 0.15)),
+                    min_speech_ms=int(vad_cfg.get("min_speech_ms", 90)),
+                    min_silence_ms=int(vad_cfg.get("min_silence_ms", 120)))
+    speech_src = Path(final_info.get("speech_path") or final)
+    if not speech_src.exists():
+        speech_src = final
+    sp = residual_speech_check(speech_src, min(rep["duration_us"], int(final_info.get("speech_us") or rep["duration_us"])), cfg, windows=int(qc.get("speech_windows", 20)),
+                               window_s=int(qc.get("window_s", 30)), max_ratio=max_ratio, seed=job_id)
+    report = {"technical": rep, "speech": sp}
+    _write_json_atomic(Path(job.work_dir) / "qc_report.json", report)
+
+    if not sp["ok"]:
+        parts = [Part(**p) for p in json.loads((Path(job.work_dir) / "parts.json").read_text())]
+        max_replans = int(qc.get("max_replans", 2))
+        with session_scope() as db:
+            job = db.get(Job, job_id, with_for_update=True)
+            job.replan_count += 1
+            give_up = job.replan_count > max_replans
+            # remember where speech was heard so no future plan picks it again
+            for (a, b) in sp["hits"]:
+                m1, m2 = _output_to_session(parts, a), _output_to_session(parts, max(a, b - 1))
+                if m1 and m2 and m1[0] == m2[0]:
+                    db.add(Exclusion(session_id=m1[0], start_us=max(0, m1[1] - 2 * US),
+                                     end_us=m2[1] + 2 * US, reason="qc_speech"))
+            if not give_up:
+                db.execute(update(RangeReservation).where(RangeReservation.job_id == job.id,
+                                                          RangeReservation.state == "reserved")
+                           .values(state="released"))
+        if give_up:
+            raise S.Blocked("qc_speech", f"成片抽检仍检测到讲话（比例 {sp['speech_ratio']:.3f} > "
+                            f"{max_ratio:.3f}），已重新选段 {max_replans} 次", "qc_blocked")
+        shutil.rmtree(Path(job.work_dir) / "parts", ignore_errors=True)
+        final.unlink(missing_ok=True)
+        (Path(job.work_dir) / "final_raw.mp4").unlink(missing_ok=True)
+        return S.Outcome(next_stage=S.WAITING_MATERIAL,
+                         note=f"抽检发现讲话（{sp['speech_ratio']:.3f}），已排除对应区间并重新选段",
+                         output={"qc": {"speech_ratio": sp["speech_ratio"], "replanned": True}})
+
+    with session_scope() as db:
+        db.execute(update(RangeReservation).where(RangeReservation.job_id == job_id,
+                                                  RangeReservation.state == "reserved")
+                   .values(state="consumed"))
+    (Path(job.work_dir) / "final_raw.mp4").unlink(missing_ok=True)   # only needed for the speech check
+    no_talk = sp["speech_ratio"] == 0.0 and sp["longest_speech_us"] == 0
+    return S.Outcome.advance(S.GENERATING, "质检通过",
+                             qc={"ok": True, "duration_us": rep["duration_us"], "av_diff_ms": rep["av_diff_ms"],
+                                 "speech_ratio": sp["speech_ratio"], "no_talking_verified": no_talk})
+
+
+# =========================================================== GENERATING ===
+def _ai_budget_ok(db, kind: str, cfg: dict) -> bool:
+    tz = ZoneInfo(get_settings().timezone)
+    start_local = datetime.now(tz).replace(hour=0, minute=0, second=0, microsecond=0)
+    start = start_local.astimezone(timezone.utc)
+    spent, calls = db.execute(select(func.coalesce(func.sum(AIRequest.cost_usd), 0), func.count(AIRequest.id))
+                              .where(AIRequest.kind == kind, AIRequest.created_at >= start,
+                                     AIRequest.status != "skipped")).one()
+    return float(spent) + float(cfg.get("cost_per_call_usd", 0)) <= float(cfg.get("daily_budget_usd", 0)) \
+        and int(calls) < int(cfg.get("daily_max_calls", 0))
+
+
+def _log_ai(db, job_id, kind, cfg, status, res=None, err=None, result_path=None, summary=None):
+    db.add(AIRequest(job_id=job_id, kind=kind, provider=cfg.get("adapter") or cfg.get("provider", ""),
+                     model=cfg.get("model", ""), prompt_version=cfg.get("prompt_version", ""),
+                     request_id=getattr(res, "request_id", None) or getattr(err, "request_id", None),
+                     status=status, cost_usd=float(cfg.get("cost_per_call_usd", 0)) if status == "ok" else 0.0,
+                     latency_ms=getattr(res, "latency_ms", None), result_path=result_path,
+                     result_summary=summary or {}, error=str(err)[:500] if err else None))
+
+
+def _title_history(db, channel_id: int, global_check: bool, n: int) -> list[str]:
+    q = select(TitleRecord.title).order_by(TitleRecord.id.desc()).limit(n)
+    if not global_check:
+        q = q.where(TitleRecord.channel_id == channel_id)
+    return list(db.scalars(q))
+
+
+def _claim_title(db, channel_id: int, job_id: int, title: str, source: str) -> bool:
+    try:
+        with db.begin_nested():
+            db.add(TitleRecord(channel_id=channel_id, job_id=job_id, title=title,
+                               normalized=T.normalize(title)[:255], source=source))
+            db.flush()
+        return True
+    except IntegrityError:
+        return False
+
+
+SHORTS_SUFFIX = " #Shorts"
+SHORTS_FALLBACK = [
+    "{tags_ja}の音でととのう瞬間【ASMR】No.{n}",
+    "思わずゾクッとする{tags_ja}の音 #{n}｜{tags_en} ASMR",
+    "{tags_ja}の音をちょっとだけ【ASMR】Vol.{n}",
+    "眠れない夜に{tags_ja}の音を｜ASMR #{n}",
+]
+
+
+def _gen_title(job: Job, src: LiveSource, channel_id: int, short: bool = False) -> dict:
+    from ..ai import providers as P
+    with session_scope() as db:
+        existing = db.scalar(select(TitleRecord).where(TitleRecord.job_id == job.id))
+        if existing:
+            return {"title": existing.title, "cover_text": job.output.get("cover_text") or "", "source": existing.source}
+        tcfg = settings_store.get(db, "title")
+        aicfg = settings_store.get(db, "ai_text")
+        if short:
+            sh = settings_store.get(db, "shorts")
+            tcfg = {**tcfg, "target_min": int(sh.get("title_target_min", 25)),
+                    "target_max": int(sh.get("title_target_max", 60)), "min_len": 10,
+                    "hard_limit": int(tcfg["hard_limit"]) - len(SHORTS_SUFFIX),
+                    "fallback_templates": sh.get("fallback_templates") or SHORTS_FALLBACK}
+            aicfg = {**aicfg, "prompt": sh.get("title_prompt") or aicfg["prompt"]}
+        key = settings_store.get_secret(db, "ai_text_key")
+        history = _title_history(db, channel_id, bool(tcfg.get("global_check")), int(tcfg.get("history_size", 100)))
+        budget_ok = _ai_budget_ok(db, "text", aicfg)
+    qc = job.output.get("qc") or {}
+    minutes = round((qc.get("duration_us") or job.output["plan"]["total_us"]) / US / 60)
+    pol = T.TitlePolicy(min_len=int(tcfg.get("min_len", 40)), target_min=int(tcfg["target_min"]),
+                        target_max=int(tcfg["target_max"]), hard_limit=int(tcfg["hard_limit"]),
+                        min_japanese_ratio=float(tcfg.get("min_japanese_ratio", 0.5)),
+                        similarity_threshold=float(tcfg["similarity"]),
+                        no_talking_verified=bool(qc.get("no_talking_verified")) and
+                        bool(tcfg.get("allow_no_talking_claim_when_qc_passes", True)),
+                        content_tags=list(src.content_tags_ja or []) + list(src.content_tags_en or []))
+    tags = list(src.content_tags_ja or []) + list(src.content_tags_en or [])
+    report: list[dict] = []
+    if aicfg.get("enabled") and key and budget_ok and tags:
+        note = ("质检已确认成片无讲话，可以使用「囁きなし」「No Talking」。" if pol.no_talking_verified
+                else "不要使用「囁きなし」「無言」「No Talking」等无讲话承诺。")
+        clip_s = round((job.output.get("plan") or {}).get("total_us", 18 * US) / US)
+        try:
+            prompt = aicfg["prompt"].format(
+                target_min=pol.target_min, target_max=pol.target_max, hard_limit=pol.hard_limit,
+                content_tags="、".join(tags), duration_minutes=minutes, clip_seconds=clip_s,
+                source_description=src.description or "（无）", no_talking_note=note)
+        except (KeyError, IndexError, ValueError):
+            prompt = None
+        for attempt in range((1 + int(tcfg.get("max_regenerations", 3))) if prompt else 0):
+            user = json.dumps({"history_titles": history[:100], "attempt": attempt,
+                               "rejected_last_round": report[-5:]}, ensure_ascii=False)
+            try:
+                res = P.chat_json(aicfg, key, prompt, user)
+            except P.AIError as e:
+                with session_scope() as db:
+                    _log_ai(db, job.id, "text", aicfg, "error", err=e)
+                    if e.kind in ("auth", "quota", "config"):
+                        alerts.raise_alert(db, "ai_blocked", "ai", "text", str(e), severity="warning",
+                                           object_name="文字 AI", detail={"job_id": job.id,
+                                                                         "action": "已改用本地标题模板"})
+                if not e.retryable:
+                    break
+                continue
+            cands = [c.get("title") for c in (res.data.get("candidates") or []) if isinstance(c, dict)]
+            covers = {c.get("title"): c.get("short_cover_text_ja") for c in (res.data.get("candidates") or [])
+                      if isinstance(c, dict)}
+            best, rep = T.pick_title(cands, history, pol)
+            report += rep
+            with session_scope() as db:
+                _log_ai(db, job.id, "text", aicfg, "ok", res=res,
+                        summary={"candidates": len(cands), "picked": best is not None})
+                if best and short and SHORTS_SUFFIX.strip().lower() not in best.lower():
+                    best = best + SHORTS_SUFFIX
+                if best and _claim_title(db, channel_id, job.id, best, "ai"):
+                    alerts.resolve_alert(db, "ai_blocked", "ai", "text")
+                    return {"title": best, "cover_text": (covers.get(best) or "")[:30], "source": "ai",
+                            "report": report}
+                if best:
+                    history.append(best)   # lost a race; treat as taken
+    # fallback: approved template + real tags + unique number
+    with session_scope() as db:
+        n = (db.scalar(select(func.count(TitleRecord.id)).where(TitleRecord.channel_id == channel_id)) or 0) + 1
+        for k in range(50):
+            t = T.fallback_title(tcfg.get("fallback_templates") or [], list(src.content_tags_ja or []),
+                                 list(src.content_tags_en or []), minutes, n + k, history, pol)
+            if short and SHORTS_SUFFIX.strip().lower() not in t.lower():
+                t = t + SHORTS_SUFFIX
+            if _claim_title(db, channel_id, job.id, t, "fallback"):
+                return {"title": t, "cover_text": "・".join((src.content_tags_ja or [])[:2]) or "ASMR",
+                        "source": "fallback", "report": report}
+    raise S.Retryable("title_failed", "无法生成不重复的标题")
+
+
+def _gen_thumbnail(job: Job, title_info: dict, layout_crop: dict | None, spec: dict, bg_path: Path | None) -> dict:
+    from PIL import Image
+    from ..ai import providers as P
+    from ..ai.thumbnail import compose_final, fallback_cover
+    wd = Path(job.work_dir)
+    out = wd / "thumbnail.jpg"
+    meta_path = wd / "thumbnail.json"
+    if out.exists() and meta_path.exists():
+        m = json.loads(meta_path.read_text())
+        if m.get("sha256") == sha256_file(out):
+            return m
+    with session_scope() as db:
+        tcfg = settings_store.get(db, "thumbnail")
+        icfg = settings_store.get(db, "ai_image")
+        key = settings_store.get_secret(db, "ai_image_key")
+        budget_ok = _ai_budget_ok(db, "image", icfg)
+        src = db.get(LiveSource, job.source_id)
+        tags = "、".join(list(src.content_tags_ja or []) + list(src.content_tags_en or []))
+    parts = json.loads((wd / "parts.json").read_text())
+    tspec = spec.get("thumbnail") or {}
+    use_composite = tspec.get("frame_source") == "composite"
+    if use_composite:
+        # frames from the final composite (the output timeline == one part)
+        fin = job.output["final"]
+        frame_parts = [{"media_id": 0, "media_path": fin["path"], "file_start_us": 0,
+                        "duration_us": int(job.output["qc"]["duration_us"]), "session_id": 0, "session_start_us": 0}]
+        crop = None
+    else:
+        frame_parts = parts
+        crop = layout_crop
+    frames = collect_frames(frame_parts, int(tcfg.get("frames", 5)), wd / "frames", crop)
+    best = best_frame(frames)
+    if best is None:
+        raise S.Retryable("no_frame", "无法截取可用画面")
+    W, H, max_b = int(tcfg["width"]), int(tcfg["height"]), int(tcfg["max_bytes"])
+    style = tspec.get("text_style") or {}
+    mode = tcfg.get("text_mode", "fixed") if tcfg.get("overlay_text", True) else "none"
+    if mode == "fixed":
+        text = str(tcfg.get("fixed_text") or "ASMR")[:30]
+    elif mode == "ai":
+        text = title_info.get("cover_text") or ""
+    else:
+        text = ""
+    method, err_msg = "fallback", ""
+    base_img = None
+    if icfg.get("enabled") and key and budget_ok:
+        prompt = (tspec.get("prompt") or icfg["prompt"]).format(
+            content_tags=tags, duration_minutes=round(int(job.output["qc"]["duration_us"]) / US / 60),
+            title_ja=title_info["title"])
+        # the only text on the cover is the one the program overlays afterwards
+        prompt += "\n\n重要：画面里不要出现任何文字、字母、数字、Logo、字幕或水印。"
+        import io
+        for attempt in range(int(icfg.get("max_retries", 3))):
+            try:
+                res = P.image_edit(icfg, key, prompt, Path(best.path))
+                base_img = Image.open(io.BytesIO(res.data)).convert("RGB")
+                raw = wd / "thumbnail_ai.png"
+                base_img.save(raw)
+                with session_scope() as db:
+                    _log_ai(db, job.id, "image", icfg, "ok", res=res, result_path=str(raw))
+                    alerts.resolve_alert(db, "ai_blocked", "ai", "image")
+                method = "ai"
+                break
+            except Exception as e:  # noqa: BLE001
+                err_msg = str(e)[:300]
+                with session_scope() as db:
+                    _log_ai(db, job.id, "image", icfg, "error", err=e)
+                    if isinstance(e, P.AIError) and e.kind in ("auth", "quota", "config"):
+                        alerts.raise_alert(db, "ai_blocked", "ai", "image", str(e), severity="warning",
+                                           object_name="图片 AI", detail={"job_id": job.id,
+                                                                         "action": "已改用本地备用封面"})
+                if isinstance(e, P.AIError) and not e.retryable:
+                    break
+    if base_img is None:
+        base_img = fallback_cover(Path(best.path), bg_path, W, H)
+    info = compose_final(base_img, text, style, tcfg.get("font_path"), W, H, out, max_b,
+                         add_text=bool(text))
+    meta = {**info, "method": method, "ai_error": err_msg, "sha256": sha256_file(out),
+            "frame": {"path": best.path, "media_id": best.media_id, "file_time_us": best.file_time_us,
+                      "session_id": best.session_id, "session_time_us": best.session_time_us,
+                      "output_time_us": best.output_time_us}}
+    _write_json_atomic(meta_path, meta)
+    return meta
+
+
+def handle_generating(job_id: int, hb) -> S.Outcome:
+    with session_scope() as db:
+        job = db.get(Job, job_id)
+        src = db.get(LiveSource, job.source_id)
+        if not job.channel_id:
+            raise S.Blocked("no_channel", "直播源未绑定频道", "job_failed")
+        ch = db.get(Channel, job.channel_id)
+        tv = db.get(TemplateVersion, job.template_version_id)
+        spec = tv.spec
+        bg_id = (spec.get("background") or {}).get("asset_id")
+        bg = db.get(Asset, bg_id) if bg_id else None
+        bg_path = Path(bg.path) if bg else None
+        yt = settings_store.get(db, "youtube")
+        db.expunge(job)
+        db.expunge(src)
+    parts = json.loads((Path(job.work_dir) / "parts.json").read_text())
+    src_w, src_h = parts[0]["src_w"], parts[0]["src_h"]
+    layout = resolve_layout(spec, src_w, src_h)
+    is_short = job.kind == "short"
+    title_info = _gen_title(job, src, job.channel_id, short=is_short)
+    # Shorts: the feed never shows a custom thumbnail, so no cover is generated
+    thumb = {"method": "none"} if is_short else _gen_thumbnail(job, title_info, layout.crop.as_dict(), spec, bg_path)
+
+    minutes = round(int(job.output["qc"]["duration_us"]) / US / 60)
+    tags = list(dict.fromkeys(list(src.content_tags_ja or []) + list(src.content_tags_en or []) +
+                              list(ch.default_tags or []) + ["ASMR"]))
+    hashtags = " ".join("#" + t.replace(" ", "") for t in tags[:3])
+    desc_tpl = ch.description_template or yt.get("description_template") or ""
+    if is_short:
+        with session_scope() as db:
+            desc_tpl = settings_store.get(db, "shorts").get("description") or "{title}\n\n{hashtags} #Shorts"
+        tags = list(dict.fromkeys(tags + ["Shorts"]))
+    try:
+        description = desc_tpl.format(title=title_info["title"], duration_minutes=minutes, hashtags=hashtags,
+                                      tags="、".join(tags))
+    except (KeyError, IndexError, ValueError):
+        description = title_info["title"]
+    meta = {"title": title_info["title"], "title_source": title_info["source"], "description": description,
+            "tags": tags, "category_id": ch.category_id or "22", "language": yt.get("default_language", "ja"),
+            "made_for_kids": bool(yt.get("made_for_kids", False)), "thumbnail": None if is_short else thumb,
+            "cover_text": title_info.get("cover_text", "")}
+    _write_json_atomic(Path(job.work_dir) / "metadata.json", meta)
+    with session_scope() as db:
+        j = db.get(Job, job_id)
+        j.title = title_info["title"]
+    return S.Outcome.advance(S.UPLOADING, f"标题（{title_info['source']}）" + (
+                                 "已生成（Shorts 不需要封面）" if is_short else f"与封面（{thumb['method']}）已生成"),
+                             metadata={"title": meta["title"], "title_source": meta["title_source"],
+                                       "thumbnail_method": thumb["method"]},
+                             cover_text=title_info.get("cover_text", ""))
+
+
+# ============================================================ UPLOADING ===
+def _yt_client(db, ch: Channel):
+    from ..youtube import client as Y
+    yt = settings_store.get(db, "youtube")
+    cid, secret = yt.get("client_id"), settings_store.get_secret(db, "google_client_secret")
+    if not cid or not secret:
+        raise S.Blocked("oauth_config", "未配置 Google OAuth 客户端", "youtube_auth")
+    if not ch.tokens_enc:
+        raise S.Blocked("youtube_auth", "频道未授权", "youtube_auth")
+    state = {"tok": Y.Tokens.from_json(decrypt(ch.tokens_enc))}
+    ch_id = ch.id
+
+    def getter() -> str:
+        import time as _t
+        tok = state["tok"]
+        if tok.expires_at - _t.time() > 120:
+            return tok.access_token
+        try:
+            new = Y.refresh(cid, secret, tok)
+        except Y.YouTubeError as e:
+            if e.kind == "auth":
+                with session_scope() as d2:
+                    c2 = d2.get(Channel, ch_id)
+                    c2.auth_status = "AUTH_REQUIRED"
+                    c2.last_error = str(e)
+                    alerts.raise_alert(d2, "youtube_auth", "channel", ch_id, str(e), severity="critical",
+                                       object_name=c2.title, detail={"paused": True,
+                                                                     "action": "该频道的上传与发布已暂停"})
+            raise
+        state["tok"] = new
+        with session_scope() as d2:
+            c2 = d2.get(Channel, ch_id)
+            c2.tokens_enc = encrypt(new.to_json())
+        return new.access_token
+
+    return Y.Client(getter), yt
+
+
+def _yt_error_to_stage(e) -> S.StageError:
+    from ..youtube.client import YouTubeError
+    assert isinstance(e, YouTubeError)
+    if e.kind == "auth":
+        return S.Blocked("youtube_auth", str(e), "youtube_auth")
+    if e.kind == "quota":
+        # quota resets at midnight Pacific time
+        now = datetime.now(ZoneInfo("America/Los_Angeles"))
+        nxt = (now + timedelta(days=1)).replace(hour=0, minute=10, second=0, microsecond=0)
+        return S.Retryable("quota", str(e), delay_s=(nxt - now).total_seconds())
+    if e.kind == "upload_limit":
+        return S.Retryable("upload_limit", str(e), delay_s=6 * 3600)
+    if e.kind in ("rate_limit", "server", "network"):
+        return S.Retryable(e.kind, str(e))
+    return S.Fatal(e.kind, str(e))
+
+
+def _publication_key(db, job: Job, ch: Channel) -> str:
+    rs = db.scalars(select(RangeReservation).where(RangeReservation.job_id == job.id)
+                    .order_by(RangeReservation.session_id, RangeReservation.start_us)).all()
+    ranges = [(r.session_id, r.start_us, r.end_us) for r in rs if r.state != "released"]
+    if not ranges:   # Shorts do not reserve material
+        ranges = [(p["session_id"], p["start_us"], p["end_us"]) for p in (job.output.get("plan") or {}).get("pieces", [])]
+        ranges.append(("short", job.kind))
+    raw = json.dumps([ch.yt_channel_id, ranges, job.template_version_id, job.output["final"]["sha256"]])
+    return hashlib.sha256(raw.encode()).hexdigest()
+
+
+def handle_uploading(job_id: int, hb) -> S.Outcome:
+    from ..youtube import client as Y
+    with session_scope() as db:
+        job = db.get(Job, job_id)
+        ch = db.get(Channel, job.channel_id)
+        if not ch.enabled:
+            return S.Outcome.wait(600, "频道已停用")
+        if ch.auth_status != "ok":
+            raise S.Blocked("youtube_auth", "频道授权失效，等待重新授权", "youtube_auth")
+        meta = json.loads((Path(job.work_dir) / "metadata.json").read_text())
+        final = Path(job.output["final"]["path"])
+        if not final.exists() or sha256_file(final) != job.output["final"]["sha256"]:
+            raise S.Blocked("final_missing", "成片文件缺失或已改变，不能上传", "job_failed")
+        pub = db.scalar(select(Publication).where(Publication.job_id == job.id))
+        if pub is None or (not pub.video_id and not pub.session_url_enc):
+            # at most N uploads per channel and local day (long videos: the channel's daily limit,
+            # Shorts: shorts.per_day); the rest waits for the next day instead of piling up
+            kind = job.kind or "long"
+            cap = int(settings_store.get(db, "shorts").get("per_day", 2)) if kind == "short" else int(ch.daily_limit or 1)
+            tz = ZoneInfo(ch.timezone or "Asia/Shanghai")
+            now_l = datetime.now(tz)
+            day0 = now_l.replace(hour=0, minute=0, second=0, microsecond=0)
+            done = db.scalar(select(func.count(Publication.id)).join(Job, Job.id == Publication.job_id).where(
+                Publication.channel_id == ch.id, Publication.video_id.is_not(None), Job.kind == kind,
+                Publication.created_at >= day0.astimezone(timezone.utc))) or 0
+            if done >= max(1, cap):
+                nxt = (day0 + timedelta(days=1, minutes=5))
+                return S.Outcome.wait((nxt - now_l).total_seconds(),
+                                      f"今天已上传 {done} 条{'Shorts' if kind == 'short' else '长视频'}（上限 {cap}），明天再上传")
+        if pub is None:
+            key = _publication_key(db, job, ch)
+            other = db.scalar(select(Publication).where(Publication.publication_key == key))
+            if other is not None:
+                raise S.Blocked("duplicate_publication", f"相同内容已由任务 #{other.job_id} 发布", "job_failed")
+            body = Y.build_metadata(meta["title"], meta["description"], meta["tags"], meta["category_id"],
+                                    meta["language"], meta["made_for_kids"])
+            pub = Publication(job_id=job.id, channel_id=ch.id, publication_key=key, file_path=str(final),
+                              file_sha256=job.output["final"]["sha256"], file_size=final.stat().st_size,
+                              metadata_json=body, status="intent")
+            db.add(pub)
+            db.flush()
+        if pub.video_id:
+            return S.Outcome.advance(S.PROCESSING, "已有 video_id，跳过媒体上传", video_id=pub.video_id)
+        client, ytcfg = _yt_client(db, ch)
+        pub_id, size, session_url = pub.id, pub.file_size, decrypt(pub.session_url_enc)
+        status, body = pub.status, pub.metadata_json
+        chunk = max(1, int(ytcfg.get("chunk_mb", 16))) * 256 * 1024 * 4   # multiple of 256 KiB
+
+    def save(**vals):
+        with session_scope() as d2:
+            p = d2.get(Publication, pub_id)
+            for k, v in vals.items():
+                setattr(p, k, v)
+            p.updated_at = utcnow()
+
+    try:
+        start = 0
+        if session_url:
+            try:
+                start, video = client.query_offset(session_url, size)
+            except Y.YouTubeError as e:
+                if e.kind == "not_found":
+                    if status == "finalizing":
+                        # all bytes were sent but we never saw the response: do NOT re-upload blindly
+                        save(status="unknown")
+                        with session_scope() as d2:
+                            alerts.raise_alert(d2, "remote_unknown", "job", job_id,
+                                               "上传会话已过期且无法确认视频是否已创建", severity="critical",
+                                               object_name=f"任务 #{job_id}",
+                                               detail={"job_id": job_id, "paused": True,
+                                                       "action": "已阻止自动重传，等待人工核对"})
+                        return S.Outcome(hold=S.UNKNOWN_REMOTE_RESULT, note="远端结果不明，已阻止自动重传")
+                    session_url, start, video = None, 0, None   # partial uploads are discarded by YouTube
+                else:
+                    raise
+            if session_url and video:
+                save(video_id=video["id"], status="uploaded", confirmed_offset=size)
+                return S.Outcome.advance(S.PROCESSING, "上传已在此前完成", video_id=video["id"])
+        if not session_url:
+            session_url = client.create_upload_session(body, size)
+            save(session_url_enc=encrypt(session_url), session_created_at=utcnow(), status="uploading",
+                 confirmed_offset=0)
+            start = 0
+
+        def on_off(o: int):
+            vals = {"confirmed_offset": o}
+            if o + chunk >= size:
+                vals["status"] = "finalizing"   # next request may complete the upload
+            save(**vals)
+            hb.set_progress(o / size)
+
+        if start + chunk >= size:
+            save(status="finalizing")
+        video = client.upload_chunks(session_url, final, size, start, chunk, on_off, _cancel_check(hb))
+    except Y.YouTubeError as e:
+        raise _yt_error_to_stage(e)
+    save(video_id=video["id"], status="uploaded", confirmed_offset=size)
+    return S.Outcome.advance(S.PROCESSING, f"上传完成 video_id={video['id']}", video_id=video["id"])
+
+
+# =========================================================== PROCESSING ===
+def _taken_days(db, ch: Channel, kind: str = "long") -> dict[str, int]:
+    """Public / scheduled publications per local day, counted separately for
+    long videos and Shorts (each has its own daily limit and time slots)."""
+    tz = ZoneInfo(ch.timezone or "Asia/Shanghai")
+    out: dict[str, int] = {}
+    for p in db.scalars(select(Publication).join(Job, Job.id == Publication.job_id).where(
+            Publication.channel_id == ch.id, Publication.privacy_applied.in_(["public", "scheduled"]),
+            Job.kind == kind)):
+        when = p.publish_at or p.published_at
+        if when:
+            d = when.astimezone(tz).date().isoformat()
+            out[d] = out.get(d, 0) + 1
+    return out
+
+
+def handle_processing(job_id: int, hb) -> S.Outcome:
+    from ..youtube import client as Y
+    with session_scope() as db:
+        job = db.get(Job, job_id)
+        ch = db.get(Channel, job.channel_id)
+        pub = db.scalar(select(Publication).where(Publication.job_id == job.id))
+        if ch.auth_status != "ok":
+            raise S.Blocked("youtube_auth", "频道授权失效，等待重新授权", "youtube_auth")
+        client, ytcfg = _yt_client(db, ch)
+        auto_pub = bool(settings_store.get(db, "auto_publication"))
+        meta = json.loads((Path(job.work_dir) / "metadata.json").read_text())
+        pub_id, video_id, thumb_set = pub.id, pub.video_id, pub.thumbnail_set
+        mode, slots, limit, tzname = ch.publish_mode, ch.publish_slots, ch.daily_limit, ch.timezone
+        kind = job.kind or "long"
+        if kind == "short":
+            sh = settings_store.get(db, "shorts")
+            slots = sh.get("publish_slots") or ["12:00", "18:00"]
+            limit = max(1, int(sh.get("per_day", 2)))
+            if mode == "public":
+                mode = "scheduled"     # Shorts go out at their own time slots, not right after upload
+        ch_name = ch.title
+    try:
+        if not thumb_set and meta.get("thumbnail") and meta["thumbnail"].get("path"):
+            try:
+                client.set_thumbnail(video_id, Path(meta["thumbnail"]["path"]))
+                with session_scope() as db:
+                    db.get(Publication, pub_id).thumbnail_set = True
+            except Y.YouTubeError as e:
+                if e.kind == "auth" and e.status == 403:
+                    # channel not allowed custom thumbnails (needs phone verification)
+                    with session_scope() as db:
+                        p = db.get(Publication, pub_id)
+                        p.remote_status = {**(p.remote_status or {}), "thumbnail_error": str(e)[:300]}
+                        p.thumbnail_set = True   # do not retry forever
+                        alerts.raise_alert(db, "job_failed", "channel", job.channel_id,
+                                           f"无法设置自定义封面（频道可能未开通该权限）：{e}",
+                                           severity="warning", object_name=ch_name,
+                                           detail={"job_id": job_id, "action": "视频继续发布，使用 YouTube 自动封面"})
+                else:
+                    raise
+        v = client.video_status(video_id)
+    except Y.YouTubeError as e:
+        raise _yt_error_to_stage(e)
+    if v is None:
+        raise S.Retryable("video_not_found", "YouTube 上暂未查询到该视频", delay_s=120)
+    st, pd = v.get("status", {}), v.get("processingDetails", {})
+    with session_scope() as db:
+        p = db.get(Publication, pub_id)
+        p.remote_status = {**(p.remote_status or {}), "status": st, "processing": pd, "checked_at": utcnow().isoformat()}
+    upl = st.get("uploadStatus")
+    if upl in ("failed", "rejected", "deleted"):
+        raise S.Fatal("remote_rejected", f"YouTube 处理失败: {upl} {st.get('failureReason') or st.get('rejectionReason') or ''}")
+    if pd.get("processingStatus") == "failed":
+        raise S.Fatal("remote_processing_failed", f"YouTube 处理失败: {pd.get('processingFailureReason')}")
+    if upl != "processed" and pd.get("processingStatus") != "succeeded":
+        return S.Outcome.wait(90, f"平台处理中（{pd.get('processingStatus') or upl}）")
+
+    if not auto_pub or mode == "private":
+        with session_scope() as db:
+            p = db.get(Publication, pub_id)
+            p.privacy_applied = "private"
+            p.status = "ready_private"
+        return S.Outcome.advance(S.READY_PRIVATE, "已上传为私享（自动公开未开启或频道策略为私享）")
+
+    tz = ZoneInfo(tzname or "Asia/Shanghai")
+    now_local = datetime.now(tz)
+    with session_scope() as db:
+        ch = db.get(Channel, job.channel_id)
+        taken = _taken_days(db, ch, kind)
+    try:
+        if mode == "public":
+            today = now_local.date().isoformat()
+            if taken.get(today, 0) >= limit:
+                nxt = (now_local + timedelta(days=1)).replace(hour=0, minute=5, second=0, microsecond=0)
+                return S.Outcome.wait((nxt - now_local).total_seconds(), "今日发布数已达上限，顺延到明天")
+            client.update_status(video_id, "public", None, bool(meta.get("made_for_kids")))
+            v2 = client.video_status(video_id)
+            actual = (v2 or {}).get("status", {}).get("privacyStatus")
+            with session_scope() as db:
+                p = db.get(Publication, pub_id)
+                if actual != "public":
+                    p.privacy_applied = "private"
+                    p.status = "locked_private"
+                    alerts.raise_alert(db, "job_failed", "channel", job.channel_id,
+                                       "视频无法设为公开（API 项目可能尚未通过 YouTube 审核，上传会被锁定为私享）",
+                                       severity="warning", object_name=ch_name,
+                                       detail={"job_id": job_id, "action": "视频保持私享"})
+                    return S.Outcome.advance(S.READY_PRIVATE, "平台未允许公开，保持私享")
+                p.privacy_applied, p.status, p.published_at = "public", "published", utcnow()
+            return S.Outcome.advance(S.PUBLISHED, "已公开")
+        # scheduled
+        slot = Y.next_publish_slot(now_local, slots, taken, limit)
+        client.update_status(video_id, "private", slot, bool(meta.get("made_for_kids")))
+    except Y.YouTubeError as e:
+        raise _yt_error_to_stage(e)
+    with session_scope() as db:
+        p = db.get(Publication, pub_id)
+        p.privacy_applied, p.status, p.publish_at = "scheduled", "scheduled", slot.astimezone(timezone.utc)
+    return S.Outcome.advance(S.SCHEDULED, f"已定时于 {slot.strftime('%Y-%m-%d %H:%M %Z')} 公开",
+                             publish_at=slot.isoformat())
+
+
+def handle_scheduled(job_id: int, hb) -> S.Outcome:
+    from ..youtube import client as Y
+    with session_scope() as db:
+        job = db.get(Job, job_id)
+        pub = db.scalar(select(Publication).where(Publication.job_id == job.id))
+        ch = db.get(Channel, job.channel_id)
+        if pub.publish_at and utcnow() < pub.publish_at + timedelta(minutes=2):
+            return S.Outcome.wait(min(3600.0, (pub.publish_at + timedelta(minutes=2) - utcnow()).total_seconds()),
+                                  "等待定时发布时间")
+        client, _ = _yt_client(db, ch)
+        pub_id, video_id, publish_at, ch_name = pub.id, pub.video_id, pub.publish_at, ch.title
+    try:
+        v = client.video_status(video_id)
+    except Y.YouTubeError as e:
+        raise _yt_error_to_stage(e)
+    privacy = (v or {}).get("status", {}).get("privacyStatus")
+    with session_scope() as db:
+        p = db.get(Publication, pub_id)
+        p.remote_status = {**(p.remote_status or {}), "status": (v or {}).get("status"),
+                           "checked_at": utcnow().isoformat()}
+        if privacy == "public":
+            p.status, p.published_at = "published", utcnow()
+            return S.Outcome.advance(S.PUBLISHED, "定时发布已生效")
+        if utcnow() > publish_at + timedelta(minutes=45):
+            p.status = "locked_private"
+            alerts.raise_alert(db, "job_failed", "channel", job.channel_id,
+                               "定时时间已过但视频仍为私享（API 项目可能尚未通过审核）", severity="warning",
+                               object_name=ch_name, detail={"job_id": job_id, "action": "视频保持私享"})
+            return S.Outcome.advance(S.READY_PRIVATE, "定时时间已过仍未公开，标记为私享")
+    return S.Outcome.wait(300, "等待平台完成定时发布")
+
+
+HANDLERS = {
+    S.WAITING_MATERIAL: handle_waiting_material,
+    S.PLANNED: handle_planned,
+    S.RENDERING: handle_rendering,
+    S.QC: handle_qc,
+    S.GENERATING: handle_generating,
+    S.UPLOADING: handle_uploading,
+    S.PROCESSING: handle_processing,
+    S.SCHEDULED: handle_scheduled,
+}
+
+
+def handlers_for(role: str) -> dict:
+    return {st: HANDLERS[st] for st in S.ROLE_STAGES[role]}

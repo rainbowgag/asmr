@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# 升级：备份 → 构建新镜像（保留旧镜像用于回滚）→ 迁移 → 重启。
+# 用法：把新版本代码覆盖到本目录后执行  sudo bash deploy/upgrade.sh
+set -euo pipefail
+cd "$(dirname "$0")/.."
+set -a; . ./.env; set +a
+bash deploy/backup.sh
+if docker image inspect asmr-autopub:current >/dev/null 2>&1; then
+  docker tag asmr-autopub:current asmr-autopub:previous
+  echo "已保留旧镜像 asmr-autopub:previous（回滚用）"
+fi
+docker compose build
+docker compose run --rm --no-deps --entrypoint pip web freeze > backend/requirements.lock.tmp \
+  && mv backend/requirements.lock.tmp backend/requirements.lock
+docker compose run --rm web migrate
+docker compose up -d web caddy
+docker compose --profile run up -d
+# the Caddyfile is a bind-mounted single file: after the new version replaced it,
+# only a container restart picks up the new file (reload would read the old inode)
+docker compose restart caddy
+echo "升级完成。若有问题：sudo bash deploy/rollback.sh"

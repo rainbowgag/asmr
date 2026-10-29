@@ -1,0 +1,47 @@
+# 美国 VPS：API 中转面板 + 中转链接（80/443 已被其他服务占用，所以用 18443 + acme.sh 证书）
+{
+	admin off
+	auto_https off
+}
+https://m.yaml.uk:18443 {
+	tls /certs/fullchain.cer /certs/m.yaml.uk.key
+
+	# 管理面板（密码登录）
+	@panel path /panel /panel/*
+	handle @panel {
+		reverse_proxy 127.0.0.1:18090
+	}
+
+	# 面板生成的中转链接：/r/<链接ID>/...（每条链接自己限制来源 IP）
+	@relay path /r/*
+	handle @relay {
+		request_body {
+			max_size 64MB
+		}
+		reverse_proxy 127.0.0.1:18090 {
+			flush_interval -1
+			transport http {
+				read_timeout 10m
+				write_timeout 10m
+				response_header_timeout 10m
+			}
+		}
+	}
+
+	# 旧地址 https://m.yaml.uk:18443/v1 继续可用（只限香港服务器，直通 OpenAI）
+	@legacy {
+		remote_ip 154.12.17.159
+		path /v1/*
+	}
+	handle @legacy {
+		reverse_proxy https://api.openai.com {
+			header_up Host api.openai.com
+			header_up -X-Forwarded-For
+			header_up -X-Real-IP
+		}
+	}
+
+	handle {
+		respond "forbidden" 403
+	}
+}

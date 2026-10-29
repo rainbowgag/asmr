@@ -1,0 +1,158 @@
+import { html, useState, useEffect, get, post, put, Btn, Field, Switch, TagInput, useApi, fmtTime, toast, toastErr } from '../lib.js';
+
+function KeyInput({ name, isSet }) {
+  const [v, setV] = useState('');
+  const save = async () => { await put('/secrets', { name, value: v }); setV(''); toast('密钥已加密保存', 'ok'); };
+  return html`<div class="row"><input type="password" style="flex:1" placeholder=${isSet ? '已设置（输入新值可替换）' : 'sk-...'} value=${v}
+    onInput=${(e) => setV(e.target.value)} autocomplete="off" /><${Btn} disabled=${!v} onClick=${save}>保存密钥<//></div>`;
+}
+
+function ProviderCard({ kind, cfg, setCfg, secrets, onSave }) {
+  const isImg = kind === 'image';
+  const [test, setTest] = useState(null);
+  const c = cfg; const set = (k, v) => setCfg({ ...c, [k]: v });
+  const doTest = async () => {
+    setTest(null);
+    try { await onSave(); setTest({ ok: true, ...(await post('/ai/test', { kind })) }); }
+    catch (e) { setTest({ ok: false, error: e.message }); }
+  };
+  return html`<div class="card"><h2>${isImg ? '图片接口（封面）' : '文字接口（标题）'}<span class="spacer"></span><${Switch} checked=${c.enabled} onChange=${(v) => set('enabled', v)} label="启用" /></h2>
+    <div class="fields-2">
+      <${Field} label="Base URL" hint="可填中转面板生成的链接，或官方 / 第三方 API 地址"><input value=${c.base_url} onInput=${(e) => set('base_url', e.target.value)} /><//>
+      <${Field} label="模型"><input value=${c.model} onInput=${(e) => set('model', e.target.value)} placeholder=${isImg ? 'gpt-image-2' : 'gpt-4o-mini'} /><//>
+    </div>
+    ${isImg && html`<div class="fields-3">
+      <${Field} label="接口类型" hint="必须支持用截图作为参考图"><select value=${c.adapter} onChange=${(e) => set('adapter', e.target.value)}>
+        <option value="openai_edit">OpenAI 图片编辑（参考图）</option><option value="async_json">异步任务接口</option><option value="openai_generate">纯文生图（不推荐）</option></select><//>
+      <${Field} label="尺寸"><input value=${c.size} onInput=${(e) => set('size', e.target.value)} /><//>
+      <${Field} label="质量"><input value=${c.quality} onInput=${(e) => set('quality', e.target.value)} /><//>
+    </div>`}
+    <${Field} label="API 密钥" hint="加密保存，不会出现在页面、日志或邮件中"><${KeyInput} name=${isImg ? 'ai_image_key' : 'ai_text_key'} isSet=${secrets[isImg ? 'ai_image_key' : 'ai_text_key']} /><//>
+    <div class="fields-3">
+      <${Field} label="每日预算（美元）"><input type="number" step="0.1" value=${c.daily_budget_usd} onInput=${(e) => set('daily_budget_usd', +e.target.value)} /><//>
+      <${Field} label="每日最多调用次数"><input type="number" value=${c.daily_max_calls} onInput=${(e) => set('daily_max_calls', +e.target.value)} /><//>
+      <${Field} label="单次估算费用（美元）" hint="用于预算控制"><input type="number" step="0.001" value=${c.cost_per_call_usd} onInput=${(e) => set('cost_per_call_usd', +e.target.value)} /><//>
+    </div>
+    <${Field} label=${isImg ? '统一封面提示词' : '标题提示词'} hint=${isImg ? '可用变量：{content_tags} {duration_minutes} {title_ja}；模板里可单独覆盖' : '可用变量：{content_tags} {duration_minutes} {source_description} {target_min} {target_max} {hard_limit} {no_talking_note}'}>
+      <textarea style="min-height:140px" value=${c.prompt} onInput=${(e) => set('prompt', e.target.value)} /><//>
+    <div class="fields-2">
+      <${Field} label="提示词版本号" hint="修改提示词后建议更新，便于在调用记录里区分"><input value=${c.prompt_version} onInput=${(e) => set('prompt_version', e.target.value)} /><//>
+      <${Field} label="超时（秒）"><input type="number" value=${c.timeout_s} onInput=${(e) => set('timeout_s', +e.target.value)} /><//>
+    </div>
+    <div class="row"><${Btn} kind="primary" onClick=${async () => { await onSave(); toast('已保存', 'ok'); }}>保存<//><${Btn} onClick=${doTest}>保存并测试能力<//></div>
+    ${test && html`<div class=${'notice ' + (test.ok ? 'ok' : 'err')} style="margin-top:10px">${test.ok ? `测试通过 · ${test.latency_ms} ms${test.size ? ' · 输出 ' + test.size : ''}${test.sample ? ' · ' + JSON.stringify(test.sample) : ''}` : test.error}</div>`}
+  </div>`;
+}
+
+const PRESETS = [
+  { id: 'relay', label: '中转面板生成的链接', base_url: '', keyHint: '中转链接已保存密钥时随便填（例如 relay）；没保存就填真实密钥',
+    hint: '在美国中转面板 https://m.yaml.uk:18443/panel/ 生成后复制过来，形如 https://m.yaml.uk:18443/r/xxxx' },
+  { id: 'direct', label: '普通 API（官方或第三方，填地址和密钥）', base_url: '', keyHint: '填服务商给的 API 密钥（sk-...）',
+    hint: '填服务商给的接口地址，一般以 /v1 结尾，例如 https://api.xxx.com/v1。注意：香港服务器不能直连 OpenAI 官方' },
+  { id: 'openai', label: 'OpenAI 官方（经美国中转，旧地址）', base_url: 'https://m.yaml.uk:18443/v1', keyHint: '填 OpenAI 自己的密钥（sk-...）',
+    hint: '直通 OpenAI 官方，只认香港服务器的 IP' },
+];
+
+function SwitchApi({ text, img, onDone }) {
+  const [kind, setKind] = useState('image');
+  const cur = kind === 'image' ? img : text;
+  const blank = (k) => ({ preset: 'relay', base_url: '', model: k === 'image' ? 'gpt-image-2' : 'gpt-4o-mini', api_key: '',
+    adapter: 'openai_edit', size: (k === 'image' ? img.size : null) || '1536x1024' });
+  const [f, setF] = useState(blank('image'));
+  const [busy, setBusy] = useState(false);
+  const [res, setRes] = useState(null);
+  const switchKind = (k) => { setKind(k); setF(blank(k)); setRes(null); };
+  const pick = (id) => { const p = PRESETS.find((x) => x.id === id); setF({ ...f, preset: id, base_url: p.base_url }); };
+  const go = async () => {
+    setBusy(true); setRes(null);
+    try {
+      const body = { base_url: f.base_url.trim(), model: f.model.trim(), api_key: f.api_key || null };
+      if (kind === 'image') Object.assign(body, { adapter: f.adapter, size: f.size });
+      const r = await post(`/ai/${kind}/switch`, body);
+      setRes({ ok: true, msg: `测试通过（${(r.latency_ms / 1000).toFixed(1)} 秒${r.size ? '，输出 ' + r.size : ''}），已切换到新接口。` });
+      setF({ ...f, api_key: '' }); onDone();
+    } catch (e) { setRes({ ok: false, msg: e.message }); }
+    setBusy(false);
+  };
+  const p = PRESETS.find((x) => x.id === f.preset);
+  return html`<div class="card"><h2>更换 AI 接口<span class="spacer"></span>
+      <${Btn} sm kind=${kind === 'image' ? 'primary' : ''} onClick=${() => switchKind('image')}>生图（封面）<//>
+      <${Btn} sm kind=${kind === 'text' ? 'primary' : ''} onClick=${() => switchKind('text')}>文字（标题）<//></h2>
+    <div class="muted small" style="margin-bottom:10px">当前${kind === 'image' ? '生图' : '文字'}接口：<b>${cur.base_url}</b> · 模型 <b>${cur.model}</b>。
+      新接口会先实际调用一次${kind === 'image' ? '（生成一张测试图，约 20–60 秒）' : ''}，成功了才切换；失败的话原来的接口照常使用。</div>
+    <div class="fields-2">
+      <${Field} label="接口来源" hint=${p.hint}><select value=${f.preset} onChange=${(e) => pick(e.target.value)}>
+        ${PRESETS.map((x) => html`<option value=${x.id}>${x.label}</option>`)}</select><//>
+      <${Field} label=${f.preset === 'relay' ? '中转链接' : '接口地址'}><input value=${f.base_url}
+        placeholder=${f.preset === 'relay' ? 'https://m.yaml.uk:18443/r/xxxx' : 'https://api.xxx.com/v1'} onInput=${(e) => setF({ ...f, base_url: e.target.value })} /><//>
+      <${Field} label="模型名"><input value=${f.model} onInput=${(e) => setF({ ...f, model: e.target.value })} /><//>
+      <${Field} label="API 密钥" hint=${p.keyHint + '；留空则沿用当前密钥'}><input type="password" autocomplete="new-password" value=${f.api_key}
+        placeholder="sk-..." onInput=${(e) => setF({ ...f, api_key: e.target.value })} /><//>
+      ${kind === 'image' && html`
+        <${Field} label="参考图" hint="封面要参考视频截图；服务商不支持图片编辑时选“只用文字生成”"><select value=${f.adapter} onChange=${(e) => setF({ ...f, adapter: e.target.value })}>
+          <option value="openai_edit">支持参考图（推荐）</option><option value="openai_generate">只用文字生成</option></select><//>
+        <${Field} label="尺寸"><input value=${f.size} onInput=${(e) => setF({ ...f, size: e.target.value })} /><//>`}
+    </div>
+    <${Btn} kind="primary" disabled=${busy || !f.base_url || !f.model} onClick=${go}>${busy ? '正在测试…' : '测试并切换'}<//>
+    ${res && html`<div class=${'notice ' + (res.ok ? 'ok' : 'err')} style="margin-top:10px">${res.msg}</div>`}
+  </div>`;
+}
+
+function CoverText({ thumb = {}, onSaved }) {
+  const [v, setV] = useState({ text_mode: thumb.overlay_text === false ? 'none' : (thumb.text_mode || 'fixed'), fixed_text: thumb.fixed_text || 'ASMR' });
+  const save = async () => { try { await put('/settings/thumbnail', { ...v, overlay_text: v.text_mode !== 'none' }); toast('已保存，新封面生效', 'ok'); onSaved(); } catch (e) { toastErr(e); } };
+  return html`<div class="card"><h2>封面文字</h2>
+    <div class="row" style="gap:16px;align-items:flex-end;flex-wrap:wrap">
+      <${Field} label="封面上的文字"><select value=${v.text_mode} onChange=${(e) => setV({ ...v, text_mode: e.target.value })}>
+        <option value="fixed">固定文字</option><option value="ai">AI 每次生成的短文字</option><option value="none">不加文字</option></select><//>
+      ${v.text_mode === 'fixed' && html`<${Field} label="固定文字"><input style="width:160px" maxlength="30" value=${v.fixed_text} onInput=${(e) => setV({ ...v, fixed_text: e.target.value })} /><//>`}
+      <${Btn} kind="primary" onClick=${save}>保存<//>
+    </div>
+    <div class="muted small">封面文字由程序统一加在图上（位置、字号、颜色在模板编辑器的“音频与封面”里调）。生图时会要求 AI 不在图里画任何文字，提示词里不用再写文字要求。</div>
+  </div>`;
+}
+
+export function AISettings() {
+  const st = useApi('/settings');
+  const reqs = useApi('/ai/requests');
+  const [text, setText] = useState(null);
+  const [img, setImg] = useState(null);
+  const [title, setTitle] = useState(null);
+  useEffect(() => { if (st.data) { setText(st.data.settings.ai_text); setImg(st.data.settings.ai_image); setTitle(st.data.settings.title); } }, [st.data]);
+  if (!text) return html`<div class="muted">加载中…</div>`;
+  const secrets = st.data.secrets;
+  return html`
+    <div class="topbar"><h1>AI 设置</h1></div>
+    <div class="notice info">AI 失败、超预算或未配置时，系统会自动使用本地标题模板和本地截图封面，任务不会卡住。</div>
+    <${SwitchApi} text=${text} img=${img} onDone=${() => st.reload()} />
+    <div class="grid g2">
+      <${ProviderCard} kind="text" cfg=${text} setCfg=${setText} secrets=${secrets} onSave=${() => put('/settings/ai_text', text)} />
+      <${ProviderCard} kind="image" cfg=${img} setCfg=${setImg} secrets=${secrets} onSave=${() => put('/settings/ai_image', img)} />
+      <${CoverText} thumb=${st.data.settings.thumbnail || {}} onSaved=${() => st.reload()} />
+    </div>
+    <div class="card"><h2>标题规则</h2>
+      <div class="fields-3">
+        <${Field} label="目标最短（字符）"><input type="number" value=${title.target_min} onInput=${(e) => setTitle({ ...title, target_min: +e.target.value })} /><//>
+        <${Field} label="目标最长（字符）"><input type="number" value=${title.target_max} onInput=${(e) => setTitle({ ...title, target_max: +e.target.value })} /><//>
+        <${Field} label="硬上限"><input type="number" value=${title.hard_limit} onInput=${(e) => setTitle({ ...title, hard_limit: +e.target.value })} /><//>
+        <${Field} label="相似度阈值" hint="字符 n-gram 相似度，超过即视为重复"><input type="number" step="0.01" value=${title.similarity} onInput=${(e) => setTitle({ ...title, similarity: +e.target.value })} /><//>
+        <${Field} label="最多重新生成次数"><input type="number" value=${title.max_regenerations} onInput=${(e) => setTitle({ ...title, max_regenerations: +e.target.value })} /><//>
+        <${Field} label="日文最低占比"><input type="number" step="0.05" value=${title.min_japanese_ratio} onInput=${(e) => setTitle({ ...title, min_japanese_ratio: +e.target.value })} /><//>
+      </div>
+      <div class="row" style="gap:24px;margin-bottom:12px">
+        <${Switch} checked=${title.global_check} onChange=${(v) => setTitle({ ...title, global_check: v })} label="跨频道全局查重" />
+        <${Switch} checked=${title.allow_no_talking_claim_when_qc_passes} onChange=${(v) => setTitle({ ...title, allow_no_talking_claim_when_qc_passes: v })} label="质检确认无讲话时允许使用「囁きなし / No Talking」" />
+      </div>
+      <${Field} label="备用标题模板（每行一个）" hint="可用 {tags_ja} {tags_en} {minutes} {n}；留空使用内置模板">
+        <textarea value=${(title.fallback_templates || []).join('\n')} onInput=${(e) => setTitle({ ...title, fallback_templates: e.target.value.split('\n').map((x) => x.trim()).filter(Boolean) })} /><//>
+      <${Btn} kind="primary" onClick=${async () => { await put('/settings/title', title); toast('已保存', 'ok'); }}>保存标题规则<//>
+    </div>
+    <div class="card"><h2>调用记录<span class="spacer"></span>${reqs.data && html`<span class="muted small">近 24 小时：文字 $${(reqs.data.spend_24h.text || 0).toFixed(2)} · 图片 $${(reqs.data.spend_24h.image || 0).toFixed(2)}</span>`}</h2>
+      ${!reqs.data ? '加载中…' : reqs.data.items.length === 0 ? html`<div class="empty">暂无调用</div>` : html`<div class="table-wrap"><table class="table small">
+        <thead><tr><th>时间</th><th>类型</th><th>任务</th><th>模型</th><th>提示词版本</th><th>状态</th><th>耗时</th><th>费用</th><th>请求 ID / 错误</th></tr></thead><tbody>
+        ${reqs.data.items.map((r) => html`<tr><td>${fmtTime(r.created_at)}</td><td>${r.kind}</td><td>${r.job_id ? html`<a href=${'#/jobs/' + r.job_id}>#${r.job_id}</a>` : '—'}</td>
+          <td>${r.model}</td><td>${r.prompt_version}</td><td>${r.status}</td><td>${r.latency_ms ?? '—'} ms</td><td>$${r.cost_usd.toFixed(3)}</td>
+          <td class="mono" style="max-width:300px;word-break:break-all">${r.error || r.request_id || ''}</td></tr>`)}
+      </tbody></table></div>`}
+    </div>`;
+}

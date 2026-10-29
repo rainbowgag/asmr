@@ -1,0 +1,15 @@
+# Direct dependencies with tested ranges.  On the first build install.sh
+# freezes the exact resolved versions into requirements.lock, which every
+# later build uses (reproducible upgrades/rollbacks).
+fastapi>=0.115.3,<1
+uvicorn[standard]>=0.30,<1
+sqlalchemy>=2.0.30,<2.2
+alembic>=1.13,<2
+psycopg[binary]>=3.2,<4
+pydantic>=2.7,<3
+httpx>=0.27,<1
+cryptography>=42
+pillow>=10.3
+numpy>=1.26,<3
+onnxruntime>=1.17,<2
+python-multipart>=0.0.9

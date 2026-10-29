@@ -1,0 +1,285 @@
+# 交接文档 — ASMR 直播自动生产与发布系统
+
+> 写于 2026-10-29（Asia/Shanghai）。接手前请完整读完本文件，再看 `README.md`（部署与运维总览，部分内容早于 v2.x，以本文件为准）。
+> 本文件**不含任何密码、密钥、Token、Cookie 明文**，只写它们存放在哪里、做什么用。
+
+---
+
+## 0. 一句话现状
+
+v2.2 已部署在香港 VPS 并在线运行（长视频与 Shorts 都已实际发布到 YouTube）。
+**有一个已修复但尚未部署的问题**：任务 #15 素材映射失败（见 §7.1），修复在本仓库里，需要部署到香港 VPS 后重试任务 #15。
+
+---
+
+## 1. 项目目标
+
+把抖音 ASMR 直播自动做成 YouTube 视频并发布，全程无人值守：
+
+1. 匿名监测/录制抖音直播间（分段录制）；
+2. Silero VAD 检测讲话，优先挑选最长的"无人讲话"片段，凑成约 60 分钟的长视频；
+3. 按模板（背景、贴纸、视频框、裁剪、背景音乐、片尾）用 FFmpeg 合成；
+4. 质检（时长、编码、音画同步、抽检是否仍有人声）；
+5. AI 生成标题（日文为主）与封面（只保留 "ASMR" 文字）；
+6. 断点续传上传到 YouTube，按频道策略私享 / 定时 / 公开；
+7. 每天另外自动截两个 ≤20 秒的竖屏片段发布为 YouTube Shorts（带片尾）；
+8. 异常进入网页"异常中心"并发 SMTP 邮件；全部操作通过中文网页面板完成。
+
+## 2. 用户的功能要求（累计，按提出顺序归纳）
+
+- 中文管理面板；仪表盘可设置**录制时长上限**（`record_max_minutes`）。
+- 两种录制模式可切换：
+  - `always`：每分钟检查，开播即录；
+  - `window`：每天只设**开始时间**（`record_window_start`），该时间后到当天 24:00 之间开播才录；无结束时间（由时长上限控制）；正在录的不会被截断。
+- 直播源可**删除**（软删除）；模板可**删除**（被直播源引用时拒绝）。
+- 服务器上的**远程浏览器**（不是内置浏览器）用于登录 YouTube Studio：仪表盘卡片 → `/browser/`。
+- 模板编辑器：允许**放大画面并裁剪**（裁剪越界不报错，自动夹紧；视频框可大于画布）。
+- **背景音乐**上传：音乐不够长自动循环，多出部分剪掉；有片尾时音乐在片尾前结束。
+- **换 AI API 的简单方法**：AI 设置页"切换 API"，先测试再保存；预设：中转链接 / 普通 API / 旧 OpenAI 中转。
+- 美国 VPS 上的 **API 中转面板**：粘贴 API 地址和密钥 → 生成中转链接，复制到 ASMR 面板。ASMR 面板同时支持普通 API。
+- **YouTube Shorts**：每天 2 条，每条 ≤20 秒，竖屏模板（1080×1920），片尾上传入口，自动加片尾后发布。
+- 发布后**自动公开**（受 YouTube API 审核限制，见 §7.3）；封面**只要 "ASMR" 一个文字**。
+- 每天每频道**最多上传 1 条长视频**（防止一晚上发两条）；Shorts 按每日条数上限。
+- 素材不够 60 分钟时，**做出多长就发多长**（`shortfall_policy=short_after_end`，最短 `short_min_seconds`=300 秒）。
+- 用户的安全约束（必须继续遵守）：Claude **不代输**任何密码 / API 密钥 / OAuth / SMTP 凭据，SSH 与 Google 登录由用户本人完成；不把凭据写进文件；不可逆操作或发布前先问。
+
+## 3. 技术栈
+
+| 层 | 技术 |
+| --- | --- |
+| 后端 | Python 3.12、FastAPI、SQLAlchemy 2、Alembic（迁移 0001–0005）、PostgreSQL 16 |
+| 任务队列 | 数据库租约队列（planner / render / publish 角色），数据库是唯一权威，任何服务重启后从库恢复 |
+| 媒体 | FFmpeg（分段渲染 mkv+PCM → concat → 可选 BGM 混音 → 片尾）、Silero VAD（onnx，`backend/app/models/`） |
+| 前端 | Preact + htm，**无构建步骤**，依赖已内置在 `frontend/vendor` |
+| 部署 | Docker Compose（`compose.yaml`，profile `run`）、Caddy 2（HTTPS）、linuxserver/chromium（Selkies）远程浏览器 |
+| AI | OpenAI 兼容接口（文字 + 图片 `gpt-image-2`），经美国 VPS 中转 |
+| 上传 | YouTube Data API v3（OAuth，断点续传） |
+| 美国中转 | Caddy（docker, host 网络）+ 纯标准库 Python 中转面板 `relay/panel/relay_panel.py` |
+
+## 4. 代码目录
+
+```
+asmr-autopub/
+├── HANDOFF.md            ← 本文件
+├── CLAUDE.md             ← 给 Claude 的入口说明
+├── README.md             ← 部署/运维总览（部分早于 v2.x）
+├── compose.yaml          ← 香港 VPS 的全部服务
+├── Dockerfile            ← 一个镜像，不同启动命令（python -m app.run <role>）
+├── .env.example          ← .env 模板（真实 .env 只在服务器上）
+├── deploy/               ← install / upgrade / backup / restore / rollback 脚本 + Caddyfile（香港）
+├── backend/
+│   ├── app/
+│   │   ├── run.py              入口：web|scheduler|recorder|worker|publisher|notifier|migrate|init-key|diagnose
+│   │   ├── main.py             FastAPI 应用
+│   │   ├── api/                REST 接口（/api/v1/...）：auth jobs sources templates channels settings system douyin files
+│   │   ├── services/           后台服务：scheduler recorder worker publisher notifier base(心跳线程)
+│   │   ├── jobs/               handlers.py(各阶段) material.py(素材/候选) queue.py states.py cleanup.py
+│   │   ├── media/              render.py(plan_parts/渲染/BGM/片尾) ffmpeg.py qc.py vad.py frames.py
+│   │   ├── core/               geometry.py(布局) selection.py(选段) intervals.py titles.py template_schema.py
+│   │   ├── ai/                 providers.py thumbnail.py
+│   │   ├── youtube/  recorder/  notify/
+│   │   ├── settings_store.py   所有可调设置的默认值（DEFAULTS）
+│   │   ├── models.py  db.py  security.py(加密/脱敏)  config.py
+│   ├── migrations/versions/    0001…0005
+│   └── tests/                  pytest（70 个）
+├── frontend/
+│   ├── index.html  js/app.js  js/lib.js  js/geometry.js
+│   ├── js/pages/               dashboard sources templates channels ai alerts system 等页面
+│   └── tests/ui_smoke.mjs      Node 无浏览器冒烟测试
+├── relay/                ← 美国 VPS
+│   ├── panel/relay_panel.py    API 中转面板（当前在用）
+│   ├── panel/Caddyfile         美国 VPS 当前在用的 Caddy 配置（18443 端口）
+│   ├── panel/install-panel.sh  安装/升级面板
+│   └── compose.yaml install-relay.sh Caddyfile*   旧版中转（80/443），美国机 80/443 已被其他服务占用，现在不用
+└── plugins/              ← 外部直播解析脚本（备用适配器）
+```
+
+## 5. 两台 VPS
+
+### 5.1 香港 VPS — 主系统
+
+| 项 | 内容 |
+| --- | --- |
+| IP / 域名 | 154.12.17.159 / `2.yaml.uk` |
+| 用途 | 全部业务：录制、VAD、合成、质检、AI 调用、上传 YouTube、邮件、网页面板、远程浏览器 |
+| 代码路径 | **未在本会话中直接确认**。README 约定为 `/opt/asmr-autopub`；可在服务器上用 `ls -d /root/*/deploy/upgrade.sh /opt/*/deploy/upgrade.sh` 确认 |
+| 服务（docker compose，project 名 `asmr`） | `db`(postgres16) `web`(FastAPI :8000，容器内) `caddy` + profile `run`：`scheduler` `recorder` `worker` `publisher` `notifier` `browser`(chromium :3000，容器内) |
+| 对外端口 | 80、443（含 443/udp）、**8443**（管理面板主入口），均由 caddy 暴露；web/browser/db 不对外 |
+| 网址 | 面板 `https://2.yaml.uk:8443`；OAuth 回调 `https://2.yaml.uk/api/v1/oauth/youtube/callback`；远程浏览器 `https://2.yaml.uk:8443/browser/`（需先登录面板，Caddy forward_auth 到 `/api/v1/auth/forward`） |
+| 数据 | docker 卷 `pgdata`（数据库）、`appdata`（/data：录像、成片、素材）、`browser_config`（远程浏览器的 Google 登录态）、`caddy_data` |
+| 定时任务 | 每天 03:30 `deploy/backup.sh`（install.sh 安装） |
+
+### 5.2 美国 VPS — AI 中转
+
+| 项 | 内容 |
+| --- | --- |
+| IP / 域名 | 38.58.59.103 / `m.yaml.uk` |
+| 用途 | 香港 IP 无法直连 OpenAI，所有 AI 请求经这里转发 |
+| 代码路径 | 面板 `/root/relay-panel/relay_panel.py`，数据 `/root/relay-panel/data/`；Caddy 配置 `/root/relay/Caddyfile.us`（源文件 = 本仓库 `relay/panel/Caddyfile`）；TLS 证书 `/root/.acme.sh/m.yaml.uk_ecc/`（acme.sh 签发与自动续期） |
+| 服务 | docker 容器 `relay-caddy`（host 网络，监听 **18443**）、`relay-panel`（host 网络，**127.0.0.1:18090**，仅本机） |
+| 端口 | 对外只用 18443；80/443 被该机上的其他服务占用，**不要动** |
+| 网址 | 面板 `https://m.yaml.uk:18443/panel/`；中转链接 `https://m.yaml.uk:18443/r/<链接ID>/...`；旧直通 `https://m.yaml.uk:18443/v1/*`（只放行香港 IP） |
+| 定时任务 | root crontab：`17 4 * * 1 docker restart relay-caddy`（每周一重启以加载续期后的证书） |
+| 注意 | 该机还装有 Komari 监控 agent（带远程控制能力），不是本项目的，已提醒过用户 |
+
+### 5.3 两台之间如何通信
+
+- 只有一个方向：**香港 → 美国**，HTTPS 18443 端口。
+- 香港的 publisher/web 调 AI 时，用"AI 设置"里保存的 Base URL（例如中转面板生成的 `https://m.yaml.uk:18443/r/<id>/v1`）。
+- 美国端按每条中转链接的来源 IP 白名单（默认 `154.12.17.159`）放行，再把请求转给真实 API 服务商；API 密钥既可以保存在中转链接里（存美国机），也可以由香港端带上。
+- 两台之间没有 SSH 互信、数据库或文件共享。
+
+### 5.4 在哪台改、部署什么
+
+| 改动 | 在哪改 | 部署到 |
+| --- | --- | --- |
+| `backend/` `frontend/` `deploy/` `compose.yaml` `Dockerfile` | 本仓库 | 香港 VPS（`bash deploy/upgrade.sh`） |
+| `relay/panel/relay_panel.py`、`relay/panel/Caddyfile` | 本仓库 | 美国 VPS（`bash relay/panel/install-panel.sh`） |
+| `relay/compose.yaml`、`install-relay.sh` | 旧方案，不再部署 | — |
+
+## 6. 开发与运维方法
+
+### 6.1 开发环境（Claude 云端工作区）
+
+当前代码在云端工作区 `/home/claude/asmr-autopub`；虚拟环境 `/home/claude/devenv`；测试用 PostgreSQL 数据目录 `/home/claude/pgdata`（端口 55432，socket `/tmp`）。
+**注意**：新会话的云端工作区不一定保留这些；如果没有，需要按 `backend/requirements.txt` 重新装依赖，并起一个本地 PostgreSQL（见 `backend/tests/conftest.py` 里的 `TEST_DB_ADMIN_URL`/`TEST_DATABASE_URL`）。云端工作区的 pypi 访问有时被代理拒绝。
+
+```bash
+# 启动测试数据库
+/usr/lib/postgresql/16/bin/pg_ctl -D /home/claude/pgdata -o '-p 55432 -k /tmp' -l /tmp/pg.log start
+# （若以 root 运行失败，用 su postgres -c "…同上…"）
+
+# 后端测试（约 2 分钟，当前 70 passed）
+cd backend && /home/claude/devenv/bin/python -m pytest -q
+# 单个文件
+cd backend && /home/claude/devenv/bin/python -m pytest -q tests/test_media.py
+
+# 前端冒烟测试（Node，无需浏览器）
+node frontend/tests/ui_smoke.mjs
+```
+
+### 6.2 香港 VPS 运维（在项目目录下执行，root）
+
+```bash
+docker compose --profile run ps                       # 状态
+docker compose --profile run up -d                    # 启动全部
+docker compose --profile run stop                     # 停止全部（不删数据）
+docker compose --profile run restart worker           # 重启某个服务
+docker compose restart caddy                          # 改了 deploy/Caddyfile 后必须 restart（单文件 bind mount，reload 读不到新文件）
+docker compose --profile run logs -f --tail=200 worker   # 日志：web scheduler recorder worker publisher notifier browser caddy db
+docker compose build                                  # 构建镜像 asmr-autopub:current
+docker compose run --rm web migrate                   # 数据库迁移
+bash deploy/upgrade.sh                                # 标准升级：备份 → 构建 → 迁移 → 重启（旧镜像保留为 :previous）
+bash deploy/rollback.sh [备份文件]                     # 回滚
+bash deploy/backup.sh                                 # 立即备份
+docker compose exec worker python -m app.run diagnose --bench 600   # 资源诊断
+```
+
+**部署流程（目前的实际做法）**：Claude 在云端打包 tar.gz → 发给用户（存到用户电脑的 WorkBuddy 文件夹）→ 用户用 FinalShell 上传到香港 VPS → 解压覆盖项目目录（保留 `.env`、`secrets/`、`backups/`）→ `bash deploy/upgrade.sh`。
+小改动也可以生成"base64 补丁一行命令"让用户粘贴执行（§7.1 就是这样）。Claude 不能直接 SSH（云端到 22 端口不通，且不代输密码）。
+
+### 6.3 美国 VPS 运维
+
+```bash
+docker ps | grep relay                               # relay-caddy、relay-panel
+docker logs --tail=200 relay-panel
+docker logs --tail=200 relay-caddy
+docker restart relay-panel relay-caddy
+cd <上传的 relay/panel 目录> && bash install-panel.sh  # 安装/升级面板（会校验 Caddyfile，失败自动还原）
+crontab -l                                           # 每周一 04:17 重启 relay-caddy
+```
+
+### 6.4 配置文件位置
+
+| 配置 | 位置 |
+| --- | --- |
+| 香港环境变量（域名、端口、时区、数据库密码） | 服务器项目目录 `.env`（模板 `.env.example`，**不进 git**） |
+| 主加密密钥（加密库里的 Cookie / API 密钥 / OAuth 令牌） | 服务器项目目录 `secrets/master_key`（**不进 git，需单独备份**） |
+| 业务设置（录制、选段、Shorts、封面、AI、邮件等） | 数据库 `settings` 表，网页上修改；默认值见 `backend/app/settings_store.py` 的 `DEFAULTS` |
+| 敏感值（AI 密钥、SMTP 密码、OAuth 客户端/令牌、抖音 Cookie） | 数据库内加密存储，网页上填写，接口只返回"已设置" |
+| 香港 Caddy | `deploy/Caddyfile` |
+| 美国 Caddy | `/root/relay/Caddyfile.us`（源 `relay/panel/Caddyfile`） |
+| 美国面板数据（链接、可选的上游密钥、管理密码） | `/root/relay-panel/data/`；初始管理密码文件 `/root/relay-panel/data/initial_password.txt`（只让用户自己 `cat`，Claude 不读不转述） |
+| 美国 TLS 证书 | `/root/.acme.sh/m.yaml.uk_ecc/` |
+
+## 7. 当前问题与复现
+
+### 7.1 【已修复，未部署】任务 #15 素材映射失败（2026-10-29 02:11 报错邮件）
+
+- **现象**：邮件"[ASMR系统][错误] 任务失败 - 任务 #15: 素材映射连续失败 3 次：piece 1 not fully covered by recordings (135428000 of 135517556 us)"；任务 #15 停在 PLANNED / BLOCKED；异常中心 `job_failed` 告警未解决，每 6 小时提醒一次。
+- **原因**：录像每 15 分钟一个文件，相邻文件之间有约 0.1 秒空隙。选段（`jobs/material.py::_run_coverage`）把 ≤0.3 秒的空隙视为连续；但 `media/render.py::plan_parts` 的校验只在"跨多个文件"时才放宽。piece 1 恰好结束在空隙里，只覆盖一个文件，差 0.09 秒就被拒绝。
+- **修复**：`plan_parts` 改为逐个检查每个空隙（中间或两端），每个空隙 ≤0.4 秒即放行，真正缺几秒仍拒绝。新增测试 `tests/test_media.py::test_plan_parts_piece_ending_inside_seam_hole`。全部 70 个测试通过。
+- **复现（单元级）**：两个文件 `[0, 900.6s]`、`[900.7s, 1801.0s]`，piece `[765.172s, 900.689556s]` → 旧代码抛 FFmpegError，新代码映射到文件 1。
+- **待办**：
+  1. 部署到香港 VPS（用户可粘贴一行补丁命令，或整包升级）；
+  2. 面板里重试任务 #15（`POST /api/v1/jobs/15/retry`，会清零 `map_failures`）；
+  3. 确认它进入 RENDERING 后，在异常中心标记该告警已解决。
+
+### 7.2 任务 #12（不是故障）
+
+长视频 #12 停在 UPLOADING，`next_run_at` 为 2026-10-29T16:05Z（北京时间 10-30 00:05）。原因是"每频道每天 1 条长视频"上限（当天已发布 #11），属于预期行为。
+
+### 7.3 YouTube API 未审核
+
+Google Cloud 项目未通过 YouTube API 合规审核，API 上传的视频会被 YouTube 锁定为私享。"自动公开"的代码已经写好，但要等审核通过才能真正公开。需要用户提交 https://support.google.com/youtube/contact/yt_api_form。#8–#10 状态 READY_PRIVATE 即与此有关。
+
+### 7.4 其他已知限制
+
+- 抖音网页接口可能变化，备用方案是 `plugins/` 外部解析脚本。
+- VAD 无法 100% 区分耳语和口腔音，阈值需要按直播源校准。
+- `README.md` 部分内容早于 v2.x：测试数写"43 个"，中转写的是旧的 80/443 方案。以本文件为准。
+
+## 8. 已完成功能与验证状态
+
+图例：✅ 线上实际跑通（有任务或现象为证）　🧪 自动化测试通过，但线上未专门核对　⚠️ 已写好、已部署，未验证
+
+| 功能 | 状态 | 依据 |
+| --- | --- | --- |
+| 匿名录制、分段、VAD、选段、合成、质检 | ✅ | 长视频 #10、#11 已生成并上传 |
+| 长视频上传 YouTube（断点续传） | ✅ | #11 PUBLISHED |
+| Shorts 每日自动截取、竖屏合成、上传、按时段定时 | ✅ | #13、#14 于 10-29 PUBLISHED |
+| 素材不足按实际长度发布（short_after_end） | ✅ | #11 以约 37 分钟成片发布 |
+| 每频道每日长视频上限 | ✅ | #12 正在等次日 00:05 |
+| 错误邮件 / 异常中心 / 6 小时提醒 | ✅ | 收到 #15 的报错和提醒邮件 |
+| 服务心跳线程（长渲染不再误报"服务停止"） | ✅ | 修复后未再误报 |
+| 远程浏览器 `/browser/`（Selkies + forward_auth） | ✅ | 修复 websocket 400 后用户可打开 |
+| 美国中转面板 + 中转链接 + 证书 + 每周重启 cron | ✅ | 面板可访问，香港端 AI 调用经中转 |
+| AI 标题（无内容标签时跳过 AI，用本地模板） | ✅ | 按设计 |
+| 封面只保留 "ASMR"（text_mode=fixed） | 🧪 | 设置已改；建议核对最新一期封面 |
+| 发布后自动公开 | ⚠️ | 受 §7.3 限制，审核前无法真正公开 |
+| 录制模式 window / always、录制时长上限 | 🧪 | test_recorder；时长上限曾线上触发过（修过 AttributeError） |
+| 直播源软删除 / 模板删除 | 🧪 | test_api |
+| 背景音乐循环与裁剪、片尾 | 🧪 | test_media（mix_bgm、片尾）；建议核对 Shorts 成片末尾是否带片尾 |
+| 竖屏模板编辑器、裁剪放大（ZoomCrop）、越界夹紧 | 🧪 | test_frontend_geometry、ui_smoke；用户已在编辑器中使用 |
+| AI 切换 API（先测后存，三种预设） | 🧪 | test_api |
+| 素材映射空隙容差（§7.1） | 🧪 | 新测试通过，**未部署** |
+
+## 9. 未完成 / 待办
+
+1. **部署 §7.1 修复，重试任务 #15，解决告警。**（最优先）
+2. 用户提交 YouTube API 审核表（Claude 可以帮忙起草表单内容）。
+3. 核对最新一期封面只有 "ASMR"，Shorts 末尾带片尾。
+4. 更新 `README.md` 中过时的部分（测试数量、美国中转方案）。
+5. 可选：给 Claude 配一个 SSH 密钥登录方式（用户自己把公钥加进 `authorized_keys`），减少用户手动粘贴部署命令。
+
+## 10. 建议接手后先做
+
+1. 读本文件 → 看 `backend/app/jobs/handlers.py` 和 `backend/app/media/render.py`，了解流水线。
+2. 跑一遍测试（§6.1），确认环境可用。
+3. 协助用户部署 §7.1 补丁（或整包升级），然后在面板重试任务 #15、观察到 RENDERING / QC，再解决告警。
+4. 访问线上面板时用浏览器面板打开 `https://2.yaml.uk:8443`（用户已登录的会话），用 `fetch('/api/v1/...')` 读取任务、告警、通知等状态。
+
+## 11. 敏感信息清单（只写位置与用途）
+
+| 内容 | 位置 | 用途 |
+| --- | --- | --- |
+| 面板管理员密码 | 数据库（哈希） | 登录 `2.yaml.uk:8443` |
+| 数据库密码 | 香港 `.env` 的 `POSTGRES_PASSWORD` | compose 内部连接 |
+| 主加密密钥 | 香港 `secrets/master_key` | 解密库里的所有敏感值 |
+| AI 文字/图片 API 密钥 | 香港数据库（加密），可选存一份在美国中转链接里 | 调用 AI |
+| YouTube OAuth 客户端与刷新令牌 | 香港数据库（加密） | 上传与发布 |
+| SMTP 账号密码 | 香港数据库（加密） | 发邮件 |
+| 抖音 Cookie（当前不用，匿名录制） | 香港数据库（加密） | 可选登录录制 |
+| 远程浏览器里的 Google 登录态 | 香港 docker 卷 `browser_config` | YouTube Studio |
+| 中转面板管理密码 | 美国 `/root/relay-panel/data/` | 登录中转面板 |
+| 两台 VPS 的 SSH 密码 | 用户自己保管（FinalShell 已保存会话） | 运维登录，由用户本人登录 |

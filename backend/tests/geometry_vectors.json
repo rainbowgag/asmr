@@ -1,0 +1,60 @@
+{
+  "video_sticker": [
+    {"video_box": {"x": 420, "y": 0, "w": 608, "h": 1080}, "uvwh": [0.1, 0.2, 0.5, 0.25],
+     "canvas": {"x": 480.8, "y": 216, "w": 304, "h": 270}},
+    {"video_box": {"x": 0, "y": 90, "w": 1920, "h": 900}, "uvwh": [0, 0, 1, 1],
+     "canvas": {"x": 0, "y": 90, "w": 1920, "h": 900}}
+  ],
+  "layouts": [
+    {
+      "name": "portrait source, canvas + video stickers with clipping",
+      "src_w": 1080, "src_h": 1920,
+      "template": {
+        "canvas": {"width": 1920, "height": 1080},
+        "background": {"asset_id": 1, "fit": "cover", "color": "#000000"},
+        "video": {"source_width": 1080, "source_height": 1920,
+                  "crop_source_px": {"x": 0, "y": 0, "w": 1080, "h": 1920},
+                  "x": 656, "y": 0, "width": 608, "height": 1080, "keep_aspect": true},
+        "stickers": [
+          {"id": "s1", "asset_id": 2, "binding": "canvas", "rect": {"x": 1700, "y": 900, "w": 300, "h": 200},
+           "opacity": 1.0, "z_index": 30, "visible": true},
+          {"id": "s2", "asset_id": 3, "binding": "video", "rect": {"x": -0.1, "y": 0.5, "w": 0.5, "h": 0.1},
+           "opacity": 0.8, "z_index": 25, "visible": true},
+          {"id": "s3", "asset_id": 4, "binding": "canvas", "rect": {"x": 0, "y": 0, "w": 10, "h": 10},
+           "opacity": 1.0, "z_index": 40, "visible": false}
+        ]
+      },
+      "expected": {
+        "canvas": {"w": 1920, "h": 1080},
+        "background": {"asset_id": 1, "fit": "cover", "color": "#000000"},
+        "crop": {"x": 0, "y": 0, "w": 1080, "h": 1920},
+        "video": {"x": 656, "y": 0, "w": 608, "h": 1080},
+        "stickers": [
+          {"asset_id": 3, "scale_w": 304, "scale_h": 108, "crop": {"x": 61, "y": 0, "w": 243, "h": 108},
+           "x": 656, "y": 540, "opacity": 0.8, "z": 25},
+          {"asset_id": 2, "scale_w": 300, "scale_h": 200, "crop": {"x": 0, "y": 0, "w": 220, "h": 180},
+           "x": 1700, "y": 900, "opacity": 1.0, "z": 30}
+        ]
+      }
+    },
+    {
+      "name": "source resolution changed, same aspect: crop migrates",
+      "src_w": 720, "src_h": 1280,
+      "template": {
+        "canvas": {"width": 1920, "height": 1080},
+        "background": {"asset_id": null, "fit": "contain", "color": "#112233"},
+        "video": {"source_width": 1080, "source_height": 1920,
+                  "crop_source_px": {"x": 0, "y": 240, "w": 1080, "h": 1440},
+                  "x": 600, "y": 0, "width": 810, "height": 1080, "keep_aspect": true},
+        "stickers": []
+      },
+      "expected": {
+        "canvas": {"w": 1920, "h": 1080},
+        "background": {"asset_id": null, "fit": "contain", "color": "#112233"},
+        "crop": {"x": 0, "y": 160, "w": 720, "h": 960},
+        "video": {"x": 600, "y": 0, "w": 810, "h": 1080},
+        "stickers": []
+      }
+    }
+  ]
+}

@@ -1,0 +1,455 @@
+"""End-to-end pipeline on a real database with real media; AI and YouTube faked."""
+import json
+import time as _time
+from datetime import timedelta
+from pathlib import Path
+
+import pytest
+from PIL import Image
+from sqlalchemy import select
+
+from .media_fixtures import make_background, make_broadcast, make_sticker, split_ts
+
+US = 1_000_000
+
+
+class FakeYT:
+    """In-memory YouTube: resumable sessions, chunked uploads, status changes."""
+
+    def __init__(self, fail_after_chunks: int | None = None):
+        self.sessions: dict[str, dict] = {}
+        self.videos: dict[str, dict] = {}
+        self.created = 0
+        self.fail_after = fail_after_chunks
+        self.chunks = 0
+        self.thumbs = []
+
+    def create_upload_session(self, metadata, size, mime="video/mp4"):
+        self.created += 1
+        url = f"https://upload.example/session/{self.created}"
+        self.sessions[url] = {"size": size, "got": 0, "meta": metadata}
+        return url
+
+    def query_offset(self, url, size):
+        s = self.sessions[url]
+        if s.get("video"):
+            return size, s["video"]
+        return s["got"], None
+
+    def upload_chunks(self, url, path, size, start, chunk, on_offset, cancel_check=None):
+        from app.youtube.client import YouTubeError
+        s = self.sessions[url]
+        assert start == s["got"], (start, s["got"])
+        off = start
+        while off < size:
+            if self.fail_after is not None and self.chunks >= self.fail_after:
+                self.fail_after = None
+                raise YouTubeError("network", "simulated drop", True)
+            n = min(chunk, size - off)
+            off += n
+            s["got"] = off
+            self.chunks += 1
+            on_offset(off)
+        vid = f"vid{len(self.videos) + 1}"
+        self.videos[vid] = {"status": {"uploadStatus": "processed", "privacyStatus": "private"},
+                            "processingDetails": {"processingStatus": "succeeded"}, "meta": s["meta"]}
+        s["video"] = {"id": vid}
+        return {"id": vid}
+
+    def set_thumbnail(self, vid, path):
+        self.thumbs.append((vid, Path(path).stat().st_size))
+        return {}
+
+    def video_status(self, vid):
+        return self.videos.get(vid)
+
+    def update_status(self, vid, privacy, publish_at, made_for_kids=False):
+        v = self.videos[vid]
+        v["status"]["privacyStatus"] = privacy
+        if publish_at:
+            v["status"]["publishAt"] = publish_at.isoformat()
+        return v
+
+
+def _fake_chat(cfg, key, system, user):
+    from app.ai.providers import AIResult
+    hist = json.loads(user)["history_titles"]
+    n = len(hist) + 1
+    return AIResult(data={"candidates": [
+        {"title": f"【ASMR】木のタッピング音でゆったり{n}本目｜作業用や睡眠用のBGMにどうぞ 心地よい音に包まれる夜 wood tapping",
+         "short_cover_text_ja": "木のタッピング", "used_tags": ["タッピング"]},
+        {"title": "Wood tapping sounds for sleep and study relaxing english only title here",
+         "short_cover_text_ja": "x", "used_tags": []},
+    ]}, request_id="req-1", latency_ms=5)
+
+
+def _fake_image(cfg, key, prompt, ref):
+    import io
+    im = Image.open(ref).convert("RGB").resize((1536, 1024))
+    buf = io.BytesIO()
+    im.save(buf, "PNG")
+    from app.ai.providers import AIResult
+    return AIResult(data=buf.getvalue(), request_id="img-1", latency_ms=5)
+
+
+@pytest.fixture(scope="module")
+def world(database, tmp_path_factory):
+    from app import settings_store
+    from app.config import get_settings
+    from app.core.template_schema import TemplateSpec
+    from app.db import session_scope, utcnow
+    from app.models import (Asset, Channel, LiveSource, MediaFile, RecordingSession, Template,
+                            TemplateVersion)
+    from app.security import encrypt
+    from app.youtube.client import Tokens
+
+    d = tmp_path_factory.mktemp("world")
+    bc = make_broadcast(d / "bc.ts", 90, speech_at=[20, 60])
+    a, b = d / "seg_0.ts", d / "seg_1.ts"
+    split_ts(bc, 45, a, b)
+    from app.media.ffmpeg import ffprobe
+    pa, pb = ffprobe(a), ffprobe(b)
+    bg = make_background(d / "bg.png")
+    st = make_sticker(d / "st.png")
+    import subprocess as _sp
+    music = d / "bgm.mp3"   # 5 s: must be looped to fill the 40 s output
+    _sp.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=5", "-ac", "2",
+             str(music)], check=True)
+
+    with session_scope() as db:
+        settings_store.put(db, "pipeline", {"target_seconds": 40, "material_buffer_seconds": 45,
+                                            "selection_tiers": [12, 6, 3], "max_segments": 10})
+        settings_store.put(db, "encode", {"preset": "ultrafast"})
+        settings_store.put(db, "qc", {"speech_windows": 3, "window_s": 4, "decode_check": "sample"})
+        settings_store.put(db, "youtube", {"client_id": "cid.apps.googleusercontent.com"})
+        settings_store.put_secret(db, "google_client_secret", "secret")
+        settings_store.put_secret(db, "ai_text_key", "sk-test-aaaaaaaaaaaa")
+        settings_store.put_secret(db, "ai_image_key", "sk-test-bbbbbbbbbbbb")
+        settings_store.put(db, "auto_run", True)
+        settings_store.put(db, "auto_publication", True)
+        bga = Asset(kind="background", filename="bg.png", path=str(bg), mime="image/png", width=1920, height=1080,
+                    size=bg.stat().st_size, sha256="x")
+        sta = Asset(kind="sticker", filename="st.png", path=str(st), mime="image/png", width=300, height=200,
+                    size=st.stat().st_size, sha256="y", has_alpha=True)
+        mua = Asset(kind="music", filename="bgm.mp3", path=str(music), mime="audio/mp3", size=music.stat().st_size,
+                    sha256="z", duration_ms=5000)
+        db.add_all([bga, sta, mua])
+        db.flush()
+        spec = TemplateSpec(**{
+            "bgm": {"asset_id": mua.id, "volume": 0.5},
+            "background": {"asset_id": bga.id, "fit": "cover"},
+            "video": {"source_width": 540, "source_height": 960,
+                      "crop_source_px": {"x": 0, "y": 0, "w": 540, "h": 960},
+                      "x": 656, "y": 0, "width": 608, "height": 1080},
+            "stickers": [{"id": "s1", "asset_id": sta.id, "binding": "video",
+                          "rect": {"x": 0.05, "y": 0.8, "w": 0.4, "h": 0.12}}],
+        }).model_dump()
+        tpl = Template(name="默认")
+        db.add(tpl)
+        db.flush()
+        tv = TemplateVersion(template_id=tpl.id, version=1, spec=spec)
+        db.add(tv)
+        db.flush()
+        tpl.current_version_id = tv.id
+        ch = Channel(yt_channel_id="UC_test", title="テストチャンネル", confirmed=True, auth_status="ok",
+                     tokens_enc=encrypt(Tokens("at", "rt", _time.time() + 3600).to_json()),
+                     publish_mode="scheduled", publish_slots=["20:00"], daily_limit=1)
+        db.add(ch)
+        db.flush()
+        src = LiveSource(platform="douyin", room_id="123456", url="https://live.douyin.com/123456",
+                         display_name="テスト配信", content_tags_ja=["タッピング"], content_tags_en=["tapping"],
+                         description="木のタッピング音", template_id=tpl.id, channel_id=ch.id, enabled=True,
+                         state="OFFLINE", next_check_at=utcnow() + timedelta(days=1))
+        db.add(src)
+        db.flush()
+        sess = RecordingSession(source_id=src.id, live_key="live-1", started_at=utcnow() - timedelta(hours=1),
+                                status="ended", run_count=1)
+        db.add(sess)
+        db.flush()
+        for i, (p, info, off) in enumerate([(a, pa, 0), (b, pb, pa.duration_us)]):
+            db.add(MediaFile(source_id=src.id, session_id=sess.id, run_no=0, seq=i, path=str(p),
+                             session_offset_us=off, duration_us=info.duration_us, status="closed",
+                             closed_at=utcnow() - timedelta(minutes=30)))
+        ids = {"source": src.id, "channel": ch.id, "session": sess.id, "file0_dur": pa.duration_us}
+    return ids
+
+
+def _drain(role, handlers, max_runs=20):
+    from app.jobs import queue
+    n = 0
+    while queue.run_once(role, handlers) and n < max_runs:
+        n += 1
+    return n
+
+
+def test_full_pipeline(world, monkeypatch):
+    from app.db import session_scope, utcnow
+    from app.jobs import handlers as H
+    from app.jobs import material
+    from app.jobs import states as S
+    from app.models import Job, Publication, RangeReservation, SpeechInterval, TitleRecord
+    from app.services import scheduler, worker
+    from app.core import intervals as iv
+
+    # 1. probe + speech analysis (in run order, state carried across files)
+    while worker.media_tick():
+        pass
+    with session_scope() as db:
+        sp = [(s.start_us, s.end_us) for s in db.scalars(select(SpeechInterval))]
+        assert iv.total(iv.intersect(sp, [(20 * US, 24 * US)])) > 2.8 * US
+        assert iv.total(iv.intersect(sp, [(60 * US, 64 * US)])) > 2.8 * US
+        cands, stats = material.candidates_for_source(db, world["source"], int(0.7 * US), min_len_us=3 * US)
+        # the middle range crosses the file boundary (one run, contiguous)
+        assert any(c.start_us < world["file0_dur"] < c.end_us for c in cands)
+
+    # 2. scheduler creates a job, planner reserves material
+    assert scheduler.create_jobs() == 1
+    assert scheduler.create_jobs() == 0           # only one waiting job per source
+    _drain("planner", H.handlers_for("planner"))
+    with session_scope() as db:
+        job = db.scalars(select(Job)).one()
+        assert job.stage == S.RENDERING, (job.stage, job.error_message)
+        res = db.scalars(select(RangeReservation).where(RangeReservation.job_id == job.id)).all()
+        assert abs(sum(r.end_us - r.start_us for r in res) - 40 * US) < 1000
+        assert not iv.any_overlap([(r.start_us, r.end_us) for r in res])
+        for r in res:   # never inside padded speech
+            assert not iv.intersect([(r.start_us, r.end_us)], iv.pad(sp, int(0.69 * US), int(0.69 * US)))
+        job_id = job.id
+        sel = json.loads((Path(job.work_dir) / "selection.json").read_text())
+        assert sel["pieces"][0]["order"] == 0
+
+    # a second job cannot take the same material
+    with session_scope() as db:
+        from app.models import Job as J
+        db.add(J(source_id=world["source"], channel_id=world["channel"], stage=S.WAITING_MATERIAL,
+                 template_version_id=db.get(Job, job_id).template_version_id, config_snapshot={}, output={}))
+    _drain("planner", H.handlers_for("planner"))
+    with session_scope() as db:
+        j2 = db.scalars(select(Job).where(Job.id != job_id)).one()
+        assert j2.stage == S.WAITING_MATERIAL and j2.next_run_at is not None
+        j2.hold = S.CANCELED
+
+    # 3. render + QC
+    _drain("render", H.handlers_for("render"))
+    with session_scope() as db:
+        job = db.get(Job, job_id)
+        assert job.stage == S.GENERATING, (job.stage, job.hold, job.error_message)
+        assert job.output["qc"]["ok"] is True
+        assert abs(job.output["qc"]["duration_us"] - 40 * US) < 1 * US
+        assert all(r.state == "consumed" for r in
+                   db.scalars(select(RangeReservation).where(RangeReservation.job_id == job_id)))
+
+    # 4. titles/thumbnail/upload/publish with fakes; the first upload attempt drops mid-way
+    from app.ai import providers
+    monkeypatch.setattr(providers, "chat_json", _fake_chat)
+    monkeypatch.setattr(providers, "image_edit", _fake_image)
+    yt = FakeYT(fail_after_chunks=1)
+    monkeypatch.setattr(H, "_yt_client", lambda db, ch: (yt, {"chunk_mb": 1}))
+    _drain("publish", H.handlers_for("publish"))
+    with session_scope() as db:
+        job = db.get(Job, job_id)
+        assert job.hold == S.RETRY_WAIT and job.stage == S.UPLOADING, (job.stage, job.hold, job.error_message)
+        pub = db.scalars(select(Publication)).one()
+        assert 0 < pub.confirmed_offset < pub.file_size
+        job.next_run_at = utcnow()   # skip the back-off
+    _drain("publish", H.handlers_for("publish"))
+    assert yt.created == 1                       # resumed, not re-created
+    with session_scope() as db:
+        job = db.get(Job, job_id)
+        assert job.stage == S.SCHEDULED, (job.stage, job.hold, job.error_message)
+        pub = db.scalars(select(Publication)).one()
+        assert pub.video_id == "vid1" and pub.thumbnail_set and pub.publish_at is not None
+        t = db.scalars(select(TitleRecord)).one()
+        assert t.source == "ai" and "タッピング" in t.title
+        meta = json.loads((Path(job.work_dir) / "metadata.json").read_text())
+        assert meta["thumbnail"]["method"] == "ai"
+        im = Image.open(meta["thumbnail"]["path"])
+        assert im.size == (1280, 720) and Path(meta["thumbnail"]["path"]).stat().st_size <= 2_000_000
+        # scheduled time is a 20:00 slot in the channel timezone
+        from zoneinfo import ZoneInfo
+        assert pub.publish_at.astimezone(ZoneInfo("Asia/Shanghai")).strftime("%H:%M") == "20:00"
+        # pretend the publish time passed and YouTube made it public
+        pub.publish_at = utcnow() - timedelta(minutes=5)
+        job.next_run_at = utcnow()
+        yt.videos["vid1"]["status"]["privacyStatus"] = "public"
+    _drain("publish", H.handlers_for("publish"))
+    with session_scope() as db:
+        assert db.get(Job, job_id).stage == S.PUBLISHED
+
+
+def test_unknown_remote_result_blocks_reupload(world, monkeypatch):
+    """A09: session expired after all bytes were sent -> never re-upload blindly."""
+    from app.db import session_scope
+    from app.jobs import handlers as H
+    from app.jobs import states as S
+    from app.models import Job, Publication
+    from app.security import encrypt
+    from app.youtube.client import YouTubeError
+
+    with session_scope() as db:
+        job = db.scalars(select(Job).where(Job.stage == S.PUBLISHED)).first()
+        pub = db.scalars(select(Publication).where(Publication.job_id == job.id)).one()
+        # turn the finished job into an "upload in flight" one
+        job.stage = S.UPLOADING
+        pub.video_id = None
+        pub.status = "finalizing"
+        pub.session_url_enc = encrypt("https://upload.example/session/expired")
+        job_id = job.id
+
+    class Expired(FakeYT):
+        def query_offset(self, url, size):
+            raise YouTubeError("not_found", "expired", False, 404)
+
+    yt = Expired()
+    monkeypatch.setattr(H, "_yt_client", lambda db, ch: (yt, {"chunk_mb": 1}))
+    from app.jobs import queue
+    queue.run_once("publish", H.handlers_for("publish"))
+    with session_scope() as db:
+        job = db.get(Job, job_id)
+        assert job.hold == S.UNKNOWN_REMOTE_RESULT
+        assert yt.created == 0
+        # alert + outbox row exist
+        from app.models import AlertState, NotificationOutbox
+        assert db.get(AlertState, f"remote_unknown:job:{job_id}").active
+        assert db.scalars(select(NotificationOutbox).where(NotificationOutbox.dedupe_key ==
+                                                           f"remote_unknown:job:{job_id}")).first()
+
+
+def test_short_pipeline(world, monkeypatch, tmp_path):
+    """Shorts: a portrait template with an outro; one speech-free clip, 1080x1920,
+    outro appended, '#Shorts' title, no custom thumbnail, own publish slots."""
+    import subprocess
+    from app import settings_store
+    from app.core.template_schema import TemplateSpec, default_template
+    from app.db import session_scope
+    from app.jobs import handlers as H
+    from app.jobs import states as S
+    from app.media.ffmpeg import ffprobe
+    from app.models import Asset, Job, LiveSource, Publication, Template, TemplateVersion
+    from app.services import scheduler
+
+    outro = tmp_path / "outro.mp4"   # landscape 3 s clip with a tone: padded into the portrait canvas
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "color=c=red:s=640x360:r=30:d=3",
+                    "-f", "lavfi", "-i", "sine=frequency=500:duration=3", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                    "-c:a", "aac", "-shortest", str(outro)], check=True)
+    with session_scope() as db:
+        oa = Asset(kind="outro", filename="outro.mp4", path=str(outro), mime="video/mp4", size=outro.stat().st_size,
+                   sha256="o", duration_ms=3000)
+        db.add(oa)
+        db.flush()
+        spec = default_template(540, 960, portrait=True)
+        spec["outro"] = {"asset_id": oa.id}
+        spec = TemplateSpec(**spec).model_dump()
+        tpl = Template(name="竖屏")
+        db.add(tpl)
+        db.flush()
+        tv = TemplateVersion(template_id=tpl.id, version=1, spec=spec)
+        db.add(tv)
+        db.flush()
+        tpl.current_version_id = tv.id
+        src = db.get(LiveSource, world["source"])
+        src.short_template_id = tpl.id
+        settings_store.put(db, "shorts", {"enabled": True, "per_day": 2, "clip_seconds": 6})
+        settings_store.put(db, "auto_run", True)
+        for j in db.scalars(select(Job)):           # earlier tests' jobs must not interfere
+            if j.stage not in S.TERMINAL_STAGES:
+                j.hold = S.CANCELED
+
+    assert scheduler.create_short_jobs() == 1
+    assert scheduler.create_short_jobs() == 0      # one waiting at a time
+    _drain("planner", H.handlers_for("planner"))
+    with session_scope() as db:
+        job = db.scalars(select(Job).where(Job.kind == "short")).one()
+        assert job.stage == S.RENDERING, (job.stage, job.error_message)
+        p = job.output["plan"]["pieces"][0]
+        assert p["end_us"] - p["start_us"] == 6 * US
+        job_id = job.id
+    _drain("render", H.handlers_for("render"))
+    with session_scope() as db:
+        job = db.get(Job, job_id)
+        assert job.stage == S.GENERATING, (job.stage, job.hold, job.error_message)
+        info = ffprobe(job.output["final"]["path"])
+        assert (info.width, info.height) == (1080, 1920)
+        assert abs(info.duration_us - 9 * US) < 400_000          # 6 s clip + 3 s outro
+        assert not (Path(job.work_dir) / "final_raw.mp4").exists()
+
+    from app.ai import providers
+    monkeypatch.setattr(providers, "chat_json", _fake_chat)
+    yt = FakeYT()
+    monkeypatch.setattr(H, "_yt_client", lambda db, ch: (yt, {"chunk_mb": 1}))
+    _drain("publish", H.handlers_for("publish"))
+    with session_scope() as db:
+        job = db.get(Job, job_id)
+        assert job.stage == S.SCHEDULED, (job.stage, job.hold, job.error_message)
+        assert job.title.endswith("#Shorts")
+        meta = json.loads((Path(job.work_dir) / "metadata.json").read_text())
+        assert meta["thumbnail"] is None and "Shorts" in meta["tags"]
+        pub = db.scalars(select(Publication).where(Publication.job_id == job_id)).one()
+        from zoneinfo import ZoneInfo
+        assert pub.publish_at.astimezone(ZoneInfo("Asia/Shanghai")).strftime("%H:%M") in ("12:00", "18:00")
+        assert yt.thumbs == []                                  # no custom thumbnail for Shorts
+    # the next short of the day avoids the clip already used
+    assert scheduler.create_short_jobs() == 1
+    _drain("planner", H.handlers_for("planner"))
+    with session_scope() as db:
+        j2 = db.scalars(select(Job).where(Job.kind == "short", Job.id != job_id)).one()
+        p2 = j2.output["plan"]["pieces"][0]
+        assert not (p2["session_id"] == p["session_id"] and p2["start_us"] < p["end_us"] and p["start_us"] < p2["end_us"])
+        j2.hold = S.CANCELED
+        settings_store.put(db, "shorts", {"enabled": False})
+
+
+def test_daily_upload_cap(world, monkeypatch):
+    """Only channel.daily_limit long videos are uploaded per day; the next one waits."""
+    from app.db import session_scope
+    from app.jobs import handlers as H
+    from app.jobs import states as S
+    from app.models import Job, Publication
+    with session_scope() as db:
+        pub = db.scalars(select(Publication).join(Job, Job.id == Publication.job_id).where(Job.kind == "long")).first()
+        pub.video_id = pub.video_id or "vid_today"          # one long video uploaded today
+        done = db.get(Job, pub.job_id)
+        j = Job(source_id=done.source_id, channel_id=done.channel_id, stage=S.UPLOADING, kind="long",
+                template_version_id=done.template_version_id, config_snapshot={}, output=dict(done.output),
+                work_dir=done.work_dir)
+        db.add(j)
+        db.flush()
+        jid = j.id
+    out = H.handle_uploading(jid, None)
+    assert out.wait_s and out.wait_s > 0 and "今天已上传" in out.note, (out.note, out.wait_s)
+    with session_scope() as db:
+        db.get(Job, jid).hold = S.CANCELED
+
+
+def test_shortfall_makes_shorter_video(world):
+    """'有多少做多少': after the stream, a waiting long job uses what exists even if
+    it is less than the target; the current setting applies to jobs already waiting."""
+    from app import settings_store
+    from app.db import session_scope
+    from app.jobs import handlers as H
+    from app.jobs import states as S
+    from app.models import Job, LiveSource, RangeReservation
+    with session_scope() as db:
+        for r in db.scalars(select(RangeReservation)):
+            r.state = "released"
+        tv = db.scalars(select(Job)).first().template_version_id
+        snap = {"pipeline": {**settings_store.get(db, "pipeline"), "target_seconds": 3600,
+                             "material_buffer_seconds": 3900, "shortfall_policy": "wait"}}
+        j = Job(source_id=world["source"], channel_id=world["channel"], stage=S.WAITING_MATERIAL, kind="long",
+                template_version_id=tv, config_snapshot=snap, output={})
+        db.add(j)
+        db.get(LiveSource, world["source"]).state = "OFFLINE"
+        db.flush()
+        jid = j.id
+    out = H.handle_waiting_material(jid, None)
+    assert out.wait_s, out.note                      # policy "wait": keeps waiting
+    with session_scope() as db:
+        settings_store.put(db, "pipeline", {"shortfall_policy": "short_after_end", "short_min_seconds": 10})
+    out = H.handle_waiting_material(jid, None)
+    assert out.next_stage == S.PLANNED, out.note
+    assert 10 * 1_000_000 <= out.output["plan"]["total_us"] < 3600 * 1_000_000
+    with session_scope() as db:
+        db.get(Job, jid).hold = S.CANCELED
+        for r in db.scalars(select(RangeReservation).where(RangeReservation.job_id == jid)):
+            r.state = "released"
+        settings_store.put(db, "pipeline", {"shortfall_policy": "wait", "short_min_seconds": 1800})
