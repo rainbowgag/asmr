@@ -138,7 +138,11 @@ def build_part_args(part: Part, layout: Layout, asset_paths: dict[int, str], enc
         fc.append(f"color=c={layout.background_color}:s={W}x{H}:r={fps}:d={dur},format=yuv420p[bg]")
 
     c, v = layout.crop, layout.video
-    fc.append(f"[0:v]crop={c.w}:{c.h}:{c.x}:{c.y},scale={v.w}:{v.h}:flags=lanczos,setsar=1,fps={fps}[vid]")
+    # After seeking into a live recording the first decodable video frame can
+    # arrive up to ~2 s after the audio; start_time=0 repeats that frame back to
+    # t=0 so the overlay never shows the bare background (black) at the start.
+    fc.append(f"[0:v]crop={c.w}:{c.h}:{c.x}:{c.y},scale={v.w}:{v.h}:flags=lanczos,setsar=1,"
+              f"fps={fps}:start_time=0[vid]")
     fc.append(f"[bg][vid]overlay=x={v.x}:y={v.y}:shortest=1:eof_action=endall[c0]")
 
     cur = "c0"

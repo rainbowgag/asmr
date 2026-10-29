@@ -1,4 +1,5 @@
 """Integration tests with real FFmpeg and the real Silero model."""
+import subprocess
 from pathlib import Path
 
 import numpy as np
@@ -13,7 +14,7 @@ from app.media.frames import best_frame, collect_frames
 from app.media.qc import residual_speech_check, technical_check
 from app.media.render import EncodeParams, Part, concat_parts, plan_parts, render_part, render_preview_frame
 
-from .media_fixtures import make_background, make_broadcast, make_sticker, split_ts
+from .media_fixtures import delay_video, make_background, make_broadcast, make_sticker, split_ts
 
 US = 1_000_000
 CFG = vad.VadConfig()
@@ -97,6 +98,23 @@ def test_render_concat_qc(broadcast, tmp_path):
     assert rs["ok"], rs
 
 
+def test_render_part_no_background_flash_when_video_starts_late(broadcast, tmp_path):
+    """Shorts #13/#14: video began 0.25-1.6 s after audio, first frames showed the bare background."""
+    src = delay_video(broadcast, tmp_path / "late.ts", 1.0)
+    bg = make_background(tmp_path / "bg.png")
+    st = make_sticker(tmp_path / "st.png")
+    info = ffprobe(src)
+    layout = resolve_layout(_template(info.width, info.height), info.width, info.height)
+    part = Part(0, 0, 7, str(src), 0, 2 * US, 1, 0, True, True, info.width, info.height, 2)
+    rec = render_part(part, layout, {1: str(bg), 2: str(st)}, EncodeParams(preset="ultrafast"), 20, tmp_path)
+    first = tmp_path / "first.png"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", rec["path"], "-frames:v", "1", str(first)], check=True)
+    v = layout.video
+    box = np.asarray(Image.open(first).convert("RGB")).astype(int)[v.y:v.y + v.h, v.x:v.x + v.w]
+    bg_box = np.asarray(Image.open(bg).convert("RGB")).astype(int)[v.y:v.y + v.h, v.x:v.x + v.w]
+    assert np.abs(box - bg_box).mean() > 30   # video content, not the background
+
+
 def test_preview_frame_matches_layout(broadcast, tmp_path):
     """A06: sticker edges in the real render land within 2 px of the layout."""
     bg = make_background(tmp_path / "bg.png")
@@ -109,6 +127,7 @@ def test_preview_frame_matches_layout(broadcast, tmp_path):
     im = np.asarray(Image.open(png).convert("RGB")).astype(int)
     assert im.shape == (1080, 1920, 3)
     red = (im[:, :, 0] > 200) & (im[:, :, 1] < 80) & (im[:, :, 2] < 80)
+    red[:, :layout.video.x + layout.video.w] = False   # testsrc2's red bar inside the video box
     ys, xs = np.nonzero(red)
     assert abs(xs.min() - 1400) <= 2 and abs(xs.max() - 1699) <= 2
     assert abs(ys.min() - 700) <= 2 and abs(ys.max() - 899) <= 2

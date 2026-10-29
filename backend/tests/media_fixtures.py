@@ -42,6 +42,13 @@ def split_ts(src: Path, at_s: float, a: Path, b: Path) -> None:
                     str(a.parent / (a.stem.rsplit("_", 1)[0] + "_%d.ts"))], check=True)
 
 
+def delay_video(src: Path, out: Path, delay_s: float) -> Path:
+    """Remux so video starts ``delay_s`` after audio (like some live TS recordings)."""
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-itsoffset", str(delay_s), "-i", str(src), "-i", str(src),
+                    "-map", "0:v", "-map", "1:a", "-c", "copy", "-f", "mpegts", str(out)], check=True)
+    return out
+
+
 def make_background(out: Path, w=1920, h=1080) -> Path:
     im = Image.new("RGB", (w, h), (40, 30, 60))
     d = ImageDraw.Draw(im)
