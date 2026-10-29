@@ -12,6 +12,13 @@ v2.2 已部署在香港 VPS 并在线运行（长视频与 Shorts 都已实际�
 
 ---
 
+## 版本记录
+
+- Git 仓库：本目录（`git init` 于 2026-10-29），分支 `main`。
+- 基线提交 `244d18b`："ASMR autopub v2.2 + seam-hole mapping fix + handoff docs"。后续提交见 `git log`。
+- 线上香港 VPS 跑的是 v2.2（= 基线提交去掉 §7.1 的 `plan_parts` 修复）；美国 VPS 的面板 = `relay/panel/`。
+- **仓库只存在于 Claude 云端工作区和交接包 `asmr-autopub-handoff.tar.gz` 里（含 `.git`），没有推送到 GitHub 等远端。** 新会话需要先拿到这个包并解压。
+
 ## 1. 项目目标
 
 把抖音 ASMR 直播自动做成 YouTube 视频并发布，全程无人值守：
