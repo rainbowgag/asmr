@@ -109,7 +109,7 @@ asmr-autopub/
 | --- | --- |
 | IP / 域名 | 154.12.17.159 / `2.yaml.uk` |
 | 用途 | 全部业务：录制、VAD、合成、质检、AI 调用、上传 YouTube、邮件、网页面板、远程浏览器 |
-| 代码路径 | **未在本会话中直接确认**。README 约定为 `/opt/asmr-autopub`；可在服务器上用 `ls -d /root/*/deploy/upgrade.sh /opt/*/deploy/upgrade.sh` 确认 |
+| 代码路径 | `/opt/asmr-autopub`（首次部署时解压到 `/opt` 并执行 install.sh；之后都在这里覆盖升级）。如有疑问，在服务器上 `ls /opt/asmr-autopub/deploy/upgrade.sh` 确认 |
 | 服务（docker compose，project 名 `asmr`） | `db`(postgres16) `web`(FastAPI :8000，容器内) `caddy` + profile `run`：`scheduler` `recorder` `worker` `publisher` `notifier` `browser`(chromium :3000，容器内) |
 | 对外端口 | 80、443（含 443/udp）、**8443**（管理面板主入口），均由 caddy 暴露；web/browser/db 不对外 |
 | 网址 | 面板 `https://2.yaml.uk:8443`；OAuth 回调 `https://2.yaml.uk/api/v1/oauth/youtube/callback`；远程浏览器 `https://2.yaml.uk:8443/browser/`（需先登录面板，Caddy forward_auth 到 `/api/v1/auth/forward`） |
