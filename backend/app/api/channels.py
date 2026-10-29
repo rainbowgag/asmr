@@ -17,6 +17,7 @@ from ..models import Channel, Job, LiveSource, OAuthState, User
 from ..notify import alerts
 from ..security import decrypt, encrypt, new_token
 from ..youtube import client as Y
+from . import public
 from . import serializers as ser
 from .deps import APIError, audit, current_session, current_user
 
@@ -37,7 +38,8 @@ def list_channels(db: Session = Depends(get_db), u: User = Depends(current_user)
             "oauth": {"client_id_set": bool(yt.get("client_id")),
                       "client_secret_set": bool(settings_store.get_secret(db, "google_client_secret")),
                       "redirect_uri": s.oauth_redirect_uri,
-                      "javascript_origin": _origin(s.oauth_redirect_uri)}}
+                      "javascript_origin": _origin(s.oauth_redirect_uri)},
+            "brand": {**public.brand(db), "settings": settings_store.get(db, "brand")}}
 
 
 class OAuthClientIn(BaseModel):

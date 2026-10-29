@@ -179,6 +179,12 @@ DEFAULTS: dict[str, Any] = {
         "min_piece_seconds": 3,            # speech removal: shorter quiet gaps are dropped
         "min_total_seconds": 30,           # speech removal: refuse when less remains
     },
+    "brand": {                             # public /home /privacy /terms pages (Google brand verification)
+        "app_name": "",                    # empty: "ASMR Auto Publisher"
+        "operator": "",                    # who runs the app (person / studio); empty: the app name
+        "contact_email": "",               # empty: BRAND_CONTACT_EMAIL from .env (set by the installer)
+        "intro": "",                       # extra sentence for the home page
+    },
     "mail": {
         "enabled": False, "host": "", "port": 465, "security": "ssl",   # ssl | starttls
         "username": "", "from_addr": "", "from_name": "ASMR 自动生产系统",

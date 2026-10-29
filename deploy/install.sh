@@ -103,6 +103,11 @@ if [[ -n "${ASMR_ADMIN_USER:-}" ]]; then
   if grep -q '^PANEL_NAME=' .env; then sed -i "s/^PANEL_NAME=.*/PANEL_NAME=$ASMR_ADMIN_USER/" .env
   else printf '\n# 通知邮件里显示的面板名（安装时设置的用户名）\nPANEL_NAME=%s\n' "$ASMR_ADMIN_USER" >> .env; fi
 fi
+if [[ -n "${ASMR_CONTACT_EMAIL:-}" ]]; then
+  # contact on the public /privacy and /terms pages (editable later on the channel page)
+  if grep -q '^BRAND_CONTACT_EMAIL=' .env; then sed -i "s|^BRAND_CONTACT_EMAIL=.*|BRAND_CONTACT_EMAIL=$ASMR_CONTACT_EMAIL|" .env
+  else printf 'BRAND_CONTACT_EMAIL=%s\n' "$ASMR_CONTACT_EMAIL" >> .env; fi
+fi
 set -a; . ./.env; set +a
 if [[ ! -s secrets/master_key ]]; then
   # Fernet key = url-safe base64 of 32 random bytes

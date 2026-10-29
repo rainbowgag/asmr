@@ -52,6 +52,7 @@ class Settings:
     update_mirrors: tuple[str, ...] = DEFAULT_MIRRORS
     host_run_dir: Path = Path("/run/asmr")
     panel_name: str = ""           # the account name chosen at install (PANEL_NAME), shown in every e-mail
+    brand_contact_email: str = ""  # default contact on the public privacy/terms pages (BRAND_CONTACT_EMAIL)
     extra: dict = field(default_factory=dict)
 
     @property
@@ -107,4 +108,5 @@ def get_settings() -> Settings:
                              .split(",") if m.strip()),
         host_run_dir=Path(_env("HOST_RUN_DIR", "/run/asmr")),
         panel_name=(_env("PANEL_NAME") or "").strip()[:64],
+        brand_contact_email=(_env("BRAND_CONTACT_EMAIL") or "").strip()[:254],
     )

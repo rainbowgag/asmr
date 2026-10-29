@@ -42,6 +42,7 @@ function Auth({ mode, onDone }) {
     <${Field} label="密码"><input type="password" value=${p} onInput=${(e) => setP(e.target.value)} autocomplete=${mode === 'setup' ? 'new-password' : 'current-password'} /><//>
     ${mode === 'setup' && html`<${Field} label="确认密码"><input type="password" value=${p2} onInput=${(e) => setP2(e.target.value)} autocomplete="new-password" /><//>`}
     <button class="btn primary" type="submit" style="width:100%;justify-content:center;margin-top:6px">${mode === 'setup' ? '创建并进入' : '登录'}</button>
+    <p class="small muted" style="text-align:center;margin:14px 0 0"><a href="/home">About</a> · <a href="/privacy">Privacy Policy</a> · <a href="/terms">Terms of Service</a></p>
   </form></div>`;
 }
 

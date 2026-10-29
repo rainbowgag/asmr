@@ -23,7 +23,7 @@ from .deps import APIError, audit, current_user, page_params
 router = APIRouter(prefix="/api/v1", tags=["settings"])
 
 EDITABLE = {"pipeline", "vad", "encode", "qc", "retention", "disk", "retry", "ai_text", "ai_image", "title",
-            "thumbnail", "youtube", "mail", "notify", "logs", "shorts"}
+            "thumbnail", "youtube", "mail", "notify", "logs", "shorts", "brand"}
 PRESETS = {"ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow"}
 
 
@@ -100,6 +100,12 @@ def _validate(key: str, v: dict) -> None:
             sl = v["publish_slots"]
             if not isinstance(sl, list) or any(not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", str(x)) for x in sl):
                 raise APIError(422, "invalid", "发布时间格式应为 HH:MM")
+    elif key == "brand":
+        for k, n in (("app_name", 80), ("operator", 120), ("contact_email", 254), ("intro", 600)):
+            if k in v and len(str(v[k] or "")) > n:
+                raise APIError(422, "invalid", f"{k} 最多 {n} 个字符")
+        if v.get("contact_email") and not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", v["contact_email"]):
+            raise APIError(422, "invalid", f"联系邮箱格式不正确：{v['contact_email']}")
     elif key == "title":
         rng("hard_limit", 20, 100)
         rng("similarity", 0.5, 1.0)

@@ -19,6 +19,7 @@
   <li><a href="#s5">添加测试用户 / 发布应用</a></li>
   <li><a href="#s6">创建“Web 应用”客户端，拿到 ID 和密钥</a></li>
   <li><a href="#s7">填到面板并授权频道</a></li>
+  <li><a href="#brand">品牌塑造（应用网域）与 Google 验证</a></li>
   <li><a href="#s8">常见错误</a></li>
 </ol></div>
 
@@ -49,7 +50,7 @@
   <li><b>受众群体</b>：选 <span class="ui">外部</span>（External）→ 下一步。</li>
   <li><b>联系信息</b>：填你的邮箱 → 下一步 → 勾选同意政策 → <span class="ui">创建</span>。</li>
 </ol>
-<p class="note">如果让你填“已获授权的网域”，填面板域名的主域名即可（例如面板是 <code>2.example.com</code>，就填 <code>example.com</code>），不填也能用。</p></div>
+<p class="note">创建时如果出现“应用网域”“已获授权的网域”，可以先空着，第 8 步再统一填写；只给自己用、不做 Google 验证的话可以一直不填。</p></div>
 
 <h2 id="s4">第 4 步　添加权限范围（Scopes）</h2>
 <div class="step"><ol>
@@ -90,6 +91,56 @@ https://www.googleapis.com/auth/youtube</pre></li>
   <li>勾选允许全部权限 → 继续。回到面板后频道显示“正常”，点 <span class="ui">测试</span> 确认令牌有效。</li>
   <li>在频道卡片里设置发布方式（公开 / 定时 / 私享）、每天条数和时间，保存。</li>
 </ol></div>
+
+<h2 id="brand">第 8 步　品牌塑造（应用网域）与 Google 验证</h2>
+<p>只给自己用时，第 1–7 步就够了（应用发布为“正式版”后令牌长期有效，授权时有“未验证”提示，最多 100 个用户）。如果想去掉“未验证”提示、提交 Google 验证，或准备 YouTube API 审核，按下面做。面板已经自动提供了需要的三个公开页面，不需要另外建网站。</p>
+
+<h3>8.1 品牌塑造（应用网域）</h3>
+<div class="step"><ol>
+  <li>Google Auth Platform → <span class="ui">品牌塑造</span>（Branding）。</li>
+  <li><b>应用名称</b>：和面板“频道 → Google 品牌塑造”里的应用名称保持一致（默认 <code>ASMR Auto Publisher</code>，可在面板修改）。<b>用户支持电子邮件</b>选你的邮箱。</li>
+  <li><b>应用徽标</b>：可以不上传。上传徽标后必须通过品牌验证才会显示，且验证会更严格。</li>
+  <li><b>应用网域</b>（三个地址都能在面板“频道”页一键复制）：
+    <table>
+      <tr><th style="width:34%">应用首页</th><td><code data-fill="home">https://你的域名/home</code></td></tr>
+      <tr><th>应用隐私权政策链接</th><td><code data-fill="privacy">https://你的域名/privacy</code></td></tr>
+      <tr><th>应用服务条款链接</th><td><code data-fill="terms">https://你的域名/terms</code></td></tr>
+    </table>
+    这三个页面不用登录就能打开（英文为主，附中文摘要），内容包含 Google 和 YouTube API 要求的说明：用到哪些数据、怎么保存、如何撤销授权、Limited Use 声明、YouTube 服务条款链接。页面上的联系邮箱在一键安装时填写，也可以在面板“频道”页修改。</li>
+  <li><b>已获授权的网域</b> → <span class="ui">添加网域</span>，填<b>主域名</b>：<code data-fill="domain">example.com</code>（例如面板是 <code>na.yaml.uk</code>，这里填 <code>yaml.uk</code>）。</li>
+  <li><b>开发者联系信息</b>填你的邮箱 → <span class="ui">保存</span>。</li>
+</ol>
+<div class="warn">首页请填 <code>/home</code>，不要只填域名根地址：根地址 <code>https://你的域名/</code> 是面板登录页，Google 审核要求首页不用登录就能看到应用介绍和隐私政策链接。</div></div>
+
+<h3>8.2 在 Search Console 验证域名所有权</h3>
+<div class="step"><ol>
+  <li>用<b>和 Google Cloud 项目同一个 Google 账号</b>打开 <a href="https://search.google.com/search-console" target="_blank" rel="noopener">Google Search Console</a>。</li>
+  <li><span class="ui">添加资源</span> → 选左边的 <b>网域</b>（Domain）→ 填主域名（如 <code>yaml.uk</code>）→ 继续。</li>
+  <li>复制显示的 TXT 记录（<code>google-site-verification=…</code>）。</li>
+  <li>到域名的 DNS 服务商（例如 Cloudflare → 域名 → DNS → <span class="ui">添加记录</span>）：类型 <code>TXT</code>，名称 <code>@</code>，内容粘贴刚才的值 → 保存。</li>
+  <li>回到 Search Console 点 <span class="ui">验证</span>。DNS 生效通常几分钟，最长可能要几小时；失败就稍后再点一次。这条 TXT 记录验证后不要删除。</li>
+</ol></div>
+
+<h3>8.3 验证中心：品牌验证</h3>
+<div class="step"><ol>
+  <li>Google Auth Platform → <span class="ui">验证中心</span>。“Branding status”卡片 → <span class="ui">查看品牌</span>，确认上面的信息都已填写 → <span class="ui">验证品牌</span>（Verify branding）。</li>
+  <li>Google 会检查：域名已在 Search Console 验证、首页能打开且介绍了应用、首页有隐私政策链接、应用名称一致。通常 2–3 个工作日，结果会发到开发者联系邮箱。</li>
+  <li>通过后在 <span class="ui">目标对象</span> 页确认发布状态是“正式版”。</li>
+</ol></div>
+
+<h3>8.4 验证中心：数据访问（敏感范围）验证</h3>
+<div class="step">
+<p>面板使用的 <code>youtube.upload</code> 和 <code>youtube</code> 属于敏感范围。品牌验证通过后，“Data access status”卡片的 <span class="ui">Prepare for verification</span> 才能点击。需要准备：</p>
+<ol>
+  <li><b>每个范围的用途说明</b>（可以直接粘贴下面的英文）：
+<pre>youtube.upload: The app uploads videos that the channel owner produced to the owner's own YouTube channel (videos.insert). Uploading is the core function of the app.
+youtube: After upload, the app sets the video's thumbnail (thumbnails.set), updates its privacy status / scheduled publish time (videos.update) and reads the processing status of the videos it uploaded (videos.list) and the connected channel's ID and title (channels.list, mine=true). videos.update is not available with a narrower scope.</pre></li>
+  <li><b>演示视频</b>（上传到 YouTube 设为“不公开”，把链接填进表单）：录屏展示从面板“频道 → 授权 YouTube 频道”开始的完整授权流程；同意屏幕上要能看到应用名称；浏览器地址栏要能看到 OAuth 网址里的 <code>client_id</code>；然后演示视频上传、标题/封面设置、定时公开在面板和 YouTube Studio 里的结果。界面语言建议切成英文。</li>
+  <li>提交后留意开发者联系邮箱，Google 可能会追问，需要在邮件里回复。</li>
+</ol></div>
+
+<h3>8.5 YouTube API 合规审核（让视频能自动公开）</h3>
+<div class="step"><p>OAuth 验证和 YouTube API 审核是两件事。上传的视频被锁定为私享，是因为还没通过 YouTube API 审核：填写 <a href="https://support.google.com/youtube/contact/yt_api_form" target="_blank" rel="noopener">YouTube API Services 审核表</a>，表里需要的网站、隐私政策、服务条款地址就用上面三个。通过后面板会自动公开/定时公开，不需要改设置。</p></div>
 
 <h2 id="s8">常见错误</h2>
 <table>

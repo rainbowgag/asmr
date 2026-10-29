@@ -2,7 +2,7 @@
 # ASMR 自动生产与发布面板 —— 一键安装（交互式）
 #   主源：  bash <(curl -fsSL https://m.yaml.uk:18443/asmr/install.sh)
 #   备用源：bash <(curl -fsSL https://sui.yaml.uk:18443/asmr/install.sh)
-# 询问绑定的域名、面板用户名和密码，然后自动下载、校验并安装到 /opt/asmr-autopub。
+# 询问绑定的域名、面板用户名、联系邮箱和密码，然后自动下载、校验并安装到 /opt/asmr-autopub。
 # 重复运行是安全的：保留已有的 .env、密钥和数据，可用于修复安装、换域名或重置管理员密码。
 set -Eeuo pipefail
 
@@ -53,6 +53,17 @@ while :; do
   c_err "用户名只能包含字母、数字和 _ . -，长度 3–64"
 done
 
+# ------------------------------------------------------------ 联系邮箱 ---
+# shown on the public /privacy and /terms pages (Google brand verification needs a contact)
+cur_mail=""
+[[ -f "$DIR/.env" ]] && cur_mail=$(grep -E '^BRAND_CONTACT_EMAIL=' "$DIR/.env" | cut -d= -f2)
+while :; do
+  CONTACT=$(ask "联系邮箱（显示在隐私政策页，Google 品牌验证要用；可回车跳过${cur_mail:+，保留 $cur_mail}）：")
+  CONTACT=${CONTACT:-$cur_mail}
+  [[ -z "$CONTACT" || "$CONTACT" =~ ^[^@[:space:]]+@[^@[:space:]]+\.[^@[:space:]]+$ ]] && break
+  c_err "邮箱格式不正确"
+done
+
 # ---------------------------------------------------------------- 密码 ---
 strong() {
   local p=$1 n=0
@@ -100,7 +111,7 @@ c_ok "源码已放到 $DIR"
 
 # ---------------------------------------------------------------- 安装 ---
 cd "$DIR"
-ASMR_ADMIN_PASSWORD_FILE="$PWFILE" ASMR_ADMIN_USER="$ADMIN_USER" bash deploy/install.sh --domain "$DOMAIN" --yes
+ASMR_ADMIN_PASSWORD_FILE="$PWFILE" ASMR_ADMIN_USER="$ADMIN_USER" ASMR_CONTACT_EMAIL="$CONTACT" bash deploy/install.sh --domain "$DOMAIN" --yes
 
 PORT=$(grep -E '^ADMIN_PORT=' .env | cut -d= -f2); PORT=${PORT:-8443}
 cat <<EOF
@@ -112,5 +123,15 @@ cat <<EOF
    密码：    刚才设置的密码
    使用说明：https://$DOMAIN:$PORT/static/docs/guide.html
  以后更新：面板 → 系统设置 → 版本更新 → 一键更新
+
+ Google Cloud → Google Auth Platform → 品牌塑造（应用网域）填写：
+   应用首页：        https://$DOMAIN/home
+   隐私权政策链接：  https://$DOMAIN/privacy
+   服务条款链接：    https://$DOMAIN/terms
+   已获授权的网域：  $(echo "$DOMAIN" | awk -F. '{print $(NF-1)"."$NF}')
+ 客户端（Web 应用）填写：
+   JavaScript 来源： https://$DOMAIN
+   重定向 URI：      https://$DOMAIN/api/v1/oauth/youtube/callback
+ 详细教程：https://$DOMAIN:$PORT/static/docs/youtube-oauth.html
 ════════════════════════════════════════════════════════
 EOF

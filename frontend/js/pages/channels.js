@@ -48,6 +48,32 @@ function ChannelCard({ c, onChange }) {
   </div>`;
 }
 
+function BrandCard({ b, onSaved, copy }) {
+  const [v, setV] = useState(b.settings);
+  const [open, setOpen] = useState(false);
+  const set = (k, x) => setV({ ...v, [k]: x });
+  const save = async () => { await put('/settings/brand', v); toast('已保存，公开页面已更新', 'ok'); onSaved(); };
+  const row = (label, val) => html`<div>${label}</div><div class="row"><code>${val}</code><${Btn} sm onClick=${() => copy(val)}>复制<//>
+    ${val.startsWith('http') && html`<a class="btn sm ghost" href=${val} target="_blank" rel="noopener">打开 ↗</a>`}</div>`;
+  return html`<div class="card"><h2>Google 品牌塑造（应用网域）
+      <a class="btn sm" style="float:right" href="/static/docs/youtube-oauth.html#brand" target="_blank" rel="noopener">品牌与验证教程 ↗</a></h2>
+    <p class="small muted" style="margin-top:0">Google Cloud → Google Auth Platform → <b>品牌塑造</b> 里需要填写下面这些地址。面板已经自动提供这三个公开页面（不用登录就能打开），把它们复制过去即可。</p>
+    <div class="kv" style="margin-bottom:12px">
+      ${row('应用首页', b.urls.home)}${row('应用隐私权政策链接', b.urls.privacy)}${row('应用服务条款链接', b.urls.terms)}
+      ${row('已获授权的网域', b.authorized_domain)}
+      <div>用户支持 / 开发者联系邮箱</div><div>${b.contact_email ? html`<code>${b.contact_email}</code>` : html`<span class="badge b-warn">未设置</span> <span class="small muted">请在下面填写，隐私政策页面会显示</span>`}</div>
+    </div>
+    ${!open ? html`<${Btn} sm onClick=${() => setOpen(true)}>修改页面上的应用名称 / 运营者 / 联系邮箱<//>` : html`
+      <div class="fields-2">
+        <${Field} label="应用名称" hint="和品牌塑造里填写的“应用名称”保持一致"><input value=${v.app_name} placeholder=${b.app_name} onInput=${(e) => set('app_name', e.target.value)} /><//>
+        <${Field} label="运营者（个人或工作室名）"><input value=${v.operator} placeholder=${b.operator} onInput=${(e) => set('operator', e.target.value)} /><//>
+        <${Field} label="联系邮箱"><input value=${v.contact_email} placeholder=${b.contact_email || 'name@example.com'} onInput=${(e) => set('contact_email', e.target.value)} /><//>
+        <${Field} label="首页补充介绍（可选）"><input value=${v.intro} onInput=${(e) => set('intro', e.target.value)} /><//>
+      </div>
+      <${Btn} kind="primary" onClick=${save}>保存<//>`}
+  </div>`;
+}
+
 export function Channels({ query }) {
   const { data, reload } = useApi('/channels');
   const [cid, setCid] = useState('');
@@ -60,6 +86,7 @@ export function Channels({ query }) {
     <div class="topbar"><h1>频道</h1><span class="spacer"></span>
       ${o.client_id_set && o.client_secret_set && html`<a class="btn primary" href="/api/v1/oauth/youtube/start">+ 授权 YouTube 频道</a>`}</div>
     ${msg && html`<div class=${'notice ' + msg[0]}>${msg[1]}${query.msg ? '：' + query.msg : ''}</div>`}
+    ${data.brand && html`<${BrandCard} b=${data.brand} onSaved=${reload} copy=${copy} />`}
     <div class="card"><h2>Google OAuth 客户端 ${o.client_id_set && o.client_secret_set ? html`<span class="badge b-ok">已配置</span>` : html`<span class="badge b-warn">未配置</span>`}
         <a class="btn sm" style="float:right" href=${'/static/docs/youtube-oauth.html?redirect=' + encodeURIComponent(o.redirect_uri) + '&origin=' + encodeURIComponent(o.javascript_origin)}
           target="_blank" rel="noopener">详细图文教程：创建客户端 ID 和密钥 ↗</a></h2>

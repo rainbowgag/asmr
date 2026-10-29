@@ -141,7 +141,8 @@ const routes = {
     { id: 2, kind: 'sticker', filename: 'st', mime: 'image/png', width: 300, height: 200, size: 1, has_alpha: true, created_at: now, url: '/a/2' }] },
   '/channels': { items: [{ id: 1, yt_channel_id: 'UC1', title: 'ch', auth_status: 'ok', authorized: true, confirmed: false, timezone: 'Asia/Shanghai',
     publish_mode: 'scheduled', publish_slots: ['20:00'], daily_limit: 1, category_id: '22', description_template: '', default_tags: [], notify_emails: [], enabled: true, last_error: null, created_at: now }],
-    oauth: { client_id_set: true, client_secret_set: true, redirect_uri: 'https://2.yaml.uk/api/v1/oauth/youtube/callback', javascript_origin: 'https://2.yaml.uk' } },
+    oauth: { client_id_set: true, client_secret_set: true, redirect_uri: 'https://2.yaml.uk/api/v1/oauth/youtube/callback', javascript_origin: 'https://2.yaml.uk' },
+    brand: { app_name: 'ASMR Auto Publisher', operator: 'ASMR Auto Publisher', contact_email: '', intro: '', origin: 'https://2.yaml.uk', authorized_domain: 'yaml.uk', urls: { home: 'https://2.yaml.uk/home', privacy: 'https://2.yaml.uk/privacy', terms: 'https://2.yaml.uk/terms' }, settings: { app_name: '', operator: '', contact_email: '', intro: '' } } },
   '/settings': settings,
   '/ai/requests': { items: [{ id: 1, job_id: 7, kind: 'text', provider: 'p', model: 'm', prompt_version: 'v', request_id: 'r', status: 'ok', cost_usd: 0.01, latency_ms: 5, error: null, created_at: now }], spend_24h: { text: 0.01 } },
   '/settings/mail': { enabled: false, host: '', port: 465, security: 'ssl', username: '', from_addr: '', from_name: 'x', recipients: [], timeout_s: 20, password_set: false, password_masked: '' },
@@ -183,7 +184,7 @@ await tick(100);
 const pages = ['dashboard', 'sources', 'sources/1', 'templates', 'templates/1', 'jobs/7', 'ai', 'channels?oauth=ok', 'alerts',
   'system/production', 'system/storage', 'system/mail', 'system/diagnostics', 'system/audit', 'system/account', 'uploads', 'system/update'];
 const expect = { uploads: '去人声剪辑', 'system/update': '一键更新到 v2.4.0', dashboard: 'YouTube Shorts', sources: '添加直播源', 'sources/1': '录制连接', templates: '新建模板', 'templates/1': '贴纸库',
-  'jobs/7': '选段清单', ai: '标题规则', 'channels?oauth=ok': '授权成功', alerts: '异常中心', 'system/production': '语音检测', 'system/storage': '磁盘保护',
+  'jobs/7': '选段清单', ai: '标题规则', 'channels?oauth=ok': '应用隐私权政策链接', alerts: '异常中心', 'system/production': '语音检测', 'system/storage': '磁盘保护',
   'system/mail': 'SMTP 设置', 'system/diagnostics': '基准', 'system/audit': '操作记录', 'system/account': '修改管理员密码' };
 let failed = 0;
 for (const p of pages) {
