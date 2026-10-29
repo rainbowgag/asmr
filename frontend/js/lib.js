@@ -151,7 +151,7 @@ const STATE_STYLE = {
   AUTH_REQUIRED: ['b-err', '需更新 Cookie'], PAUSED: ['', '已暂停'],
   WAITING_MATERIAL: ['b-info', '等待素材'], PLANNED: ['b-info', '已规划'], RENDERING: ['b-accent', '合成中'],
   QC: ['b-accent', '质检中'], GENERATING: ['b-accent', '生成标题封面'], UPLOADING: ['b-accent', '上传中'],
-  PROCESSING: ['b-accent', '平台处理中'], SCHEDULED: ['b-ok', '已定时'], PUBLISHED: ['b-ok', '已公开'],
+  PROCESSING: ['b-accent', '平台处理中'], QUEUED_UPLOAD: ['b-info', '排队等待上传'], SCHEDULED: ['b-ok', '已定时'], PUBLISHED: ['b-ok', '已公开'],
   READY_PRIVATE: ['b-ok', '已上传(私享)'], RETRY_WAIT: ['b-warn', '等待重试'], BLOCKED: ['b-err', '已阻断'],
   FAILED: ['b-err', '失败'], CANCELED: ['', '已取消'], UNKNOWN_REMOTE_RESULT: ['b-err', '远端结果待核对'],
   ok: ['b-ok', '正常'], unset: ['', '未设置'], invalid: ['b-err', '已失效'], unknown: ['b-warn', '待验证'],
@@ -159,6 +159,14 @@ const STATE_STYLE = {
   critical: ['b-err', '严重'], error: ['b-err', '错误'], warning: ['b-warn', '警告'], info: ['b-info', '提示'],
   sent: ['b-ok', '已发送'], pending: ['b-info', '待发送'], failed: ['b-err', '发送失败'], skipped: ['', '已跳过'],
 };
+// A job in UPLOADING that has not sent a byte and sleeps until a later time is
+// queued behind the per-day upload limit (or a disabled channel), not uploading.
+export function jobState(j) {
+  if (j.stage === 'UPLOADING' && !j.hold && !j.running && !j.video_id && j.next_run_at &&
+      new Date(j.next_run_at).getTime() > Date.now() + 60000) return 'QUEUED_UPLOAD';
+  return j.status;
+}
+
 export function Badge({ s, label }) {
   const [cls, txt] = STATE_STYLE[s] || ['', s];
   return html`<span class=${'badge ' + cls}>${label || txt}</span>`;

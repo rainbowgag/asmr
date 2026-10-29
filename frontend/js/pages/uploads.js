@@ -1,4 +1,4 @@
-import { html, useState, useEffect, put, del, Btn, Badge, Field, Switch, TagInput, useApi, useInterval, fmtTime, fmtAgo, fmtBytes, toast, toastErr, uploadWithProgress } from '../lib.js';
+import { html, useState, useEffect, put, del, Btn, Badge, jobState, Field, Switch, TagInput, useApi, useInterval, fmtTime, fmtAgo, fmtBytes, toast, toastErr, uploadWithProgress } from '../lib.js';
 
 const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
 
@@ -120,7 +120,7 @@ export function Uploads() {
         ${d.items.map((j) => html`<tr key=${j.id}>
           <td><a href=${'#/jobs/' + j.id}>${j.id}</a></td>
           <td style="max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title=${j.filename}>${j.filename}</td>
-          <td><${Badge} s=${j.status} />${j.error_message && html`<div class="small err-text" title=${j.error_message}>${j.error_message.slice(0, 60)}</div>`}</td>
+          <td><${Badge} s=${jobState(j)} />${j.error_message && html`<div class="small err-text" title=${j.error_message}>${j.error_message.slice(0, 60)}</div>`}</td>
           <td class="small">${j.use_template ? '模板' : '原画面'}${j.remove_speech ? ' · 去人声' : ''}</td>
           <td class="small" style="max-width:260px">${j.title || '—'}</td>
           <td class="small">${j.publish_at ? fmtTime(j.publish_at) : (j.next_run_at && j.stage === 'UPLOADING' ? '排队：' + fmtTime(j.next_run_at) : '—')}</td>

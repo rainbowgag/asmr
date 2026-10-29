@@ -1,4 +1,4 @@
-import { html, useState, useEffect, get, post, put, Btn, Badge, Switch, fmtAgo, fmtTime, fmtBytes, toast, toastErr, go } from '../lib.js';
+import { html, useState, useEffect, get, post, put, Btn, Badge, jobState, Switch, fmtAgo, fmtTime, fmtBytes, toast, toastErr, go } from '../lib.js';
 
 function Checklist({ dash }) {
   const [info, setInfo] = useState(null);
@@ -220,7 +220,7 @@ export function Dashboard() {
       ${d.queue.length === 0 ? html`<div class="empty">队列为空。开启“自动运行”后，系统会在素材足够时自动创建任务。</div>` : html`<div class="table-wrap"><table class="table">
         <thead><tr><th>#</th><th>状态</th><th>进度</th><th>标题</th><th>更新</th></tr></thead><tbody>
         ${d.queue.map((j) => html`<tr class="click" onClick=${() => go('jobs/' + j.id)}>
-          <td>${j.id}${j.kind === 'short' ? html` <span class="badge plain">Shorts</span>` : ''}</td><td><${Badge} s=${j.status} />${j.running && html` <span class="badge b-accent">运行中</span>`}</td>
+          <td>${j.id}${j.kind === 'short' ? html` <span class="badge plain">Shorts</span>` : ''}</td><td><${Badge} s=${jobState(j)} />${j.running && html` <span class="badge b-accent">运行中</span>`}</td>
           <td style="min-width:120px">${j.running ? html`<div class="bar"><i style=${`width:${Math.round(j.progress * 100)}%`}></i></div>` : html`<span class="muted small">${j.next_run_at ? '下次 ' + fmtTime(j.next_run_at) : ''}</span>`}</td>
           <td>${j.title || html`<span class="muted">—</span>`}</td><td class="muted small">${fmtAgo(j.updated_at)}</td></tr>`)}
       </tbody></table></div>`}

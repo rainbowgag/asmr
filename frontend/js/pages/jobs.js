@@ -1,4 +1,4 @@
-import { html, useState, useEffect, get, post, Btn, Badge, Field, Modal, useApi, useInterval, fmtTime, fmtAgo, fmtDur, fmtMin, fmtBytes, toast, go } from '../lib.js';
+import { html, useState, useEffect, get, post, Btn, Badge, jobState, Field, Modal, useApi, useInterval, fmtTime, fmtAgo, fmtDur, fmtMin, fmtBytes, toast, go } from '../lib.js';
 
 const FILTERS = [['active', '进行中'], ['problem', '需要处理'], ['done', '已完成'], ['', '全部']];
 const PIPE = ['WAITING_MATERIAL', 'PLANNED', 'RENDERING', 'QC', 'GENERATING', 'UPLOADING', 'PROCESSING', 'SCHEDULED', 'PUBLISHED'];
@@ -16,7 +16,7 @@ export function Jobs({ query }) {
       <div class="table-wrap"><table class="table"><thead><tr><th>#</th><th>直播源 → 频道</th><th>状态</th><th>时长</th><th>标题</th><th>更新</th></tr></thead><tbody>
       ${data.items.map((j) => html`<tr class="click" onClick=${() => go('jobs/' + j.id)}>
         <td>${j.id}</td><td>${j.source_name}<div class="muted small">→ ${j.channel_name || '—'}</div></td>
-        <td><${Badge} s=${j.status} />${j.running && html` <span class="badge b-accent">${Math.round(j.progress * 100)}%</span>`}
+        <td><${Badge} s=${jobState(j)} />${j.running && html` <span class="badge b-accent">${Math.round(j.progress * 100)}%</span>`}
           ${j.error_message && html`<div class="small" style="color:var(--err);max-width:280px">${j.error_message.slice(0, 90)}</div>`}</td>
         <td>${j.planned_us ? fmtDur(j.planned_us) : '—'}</td><td style="max-width:360px">${j.title || html`<span class="muted">—</span>`}</td>
         <td class="muted small">${fmtAgo(j.updated_at)}</td></tr>`)}
@@ -50,7 +50,7 @@ export function JobDetail({ id }) {
   const meta = j.metadata;
   const terminal = ['PUBLISHED', 'READY_PRIVATE'].includes(j.stage);
   return html`
-    <div class="topbar"><a class="btn ghost sm" href="#/jobs">← 任务</a><h1>任务 #${j.id}${j.kind === 'short' ? ' · Shorts' : ''}</h1><${Badge} s=${j.status} />
+    <div class="topbar"><a class="btn ghost sm" href="#/jobs">← 任务</a><h1>任务 #${j.id}${j.kind === 'short' ? ' · Shorts' : ''}</h1><${Badge} s=${jobState(j)} />
       ${j.running && html`<span class="badge b-accent">运行中 ${Math.round(j.progress * 100)}%</span>`}
       <span class="spacer"></span>
       ${['BLOCKED', 'FAILED', 'RETRY_WAIT'].includes(j.hold) && html`<${Btn} kind="primary" onClick=${() => retry()}>立即重试<//>`}
