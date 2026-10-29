@@ -18,7 +18,7 @@ from ..jobs import states as S
 from ..jobs import system as sysinfo
 from ..models import AlertState, AuditEvent, Channel, Job, LiveSource, Publication, ServiceHeartbeat, User
 from . import serializers as ser
-from .deps import APIError, current_session, current_user, page_params
+from .deps import APIError, audit, current_session, current_user, page_params
 from .files import ranged_file, safe_child
 
 router = APIRouter(prefix="/api/v1", tags=["system"])
@@ -37,7 +37,8 @@ def dashboard_data(db: Session) -> dict:
     sources = [{"id": s.id, "name": s.display_name or s.room_id, "state": s.state, "enabled": s.enabled,
                 "cookie_status": s.cookie_status, "last_check_at": ser.iso(s.last_check_at),
                 "last_error": s.last_error, "title": (s.live_info or {}).get("title")}
-               for s in db.scalars(select(LiveSource).where(LiveSource.deleted_at.is_(None)).order_by(LiveSource.id))]
+               for s in db.scalars(select(LiveSource).where(LiveSource.deleted_at.is_(None), LiveSource.platform != "upload")
+                                   .order_by(LiveSource.id))]
     running = [ser.job(j) for j in db.scalars(select(Job).where(Job.lease_owner.is_not(None)).limit(10))]
     queue = [ser.job(j) for j in db.scalars(select(Job).where(Job.stage.not_in(list(S.TERMINAL_STAGES)),
                                                               (Job.hold.is_(None)) | (Job.hold.not_in(["CANCELED", "FAILED"])))
@@ -134,6 +135,91 @@ def get_diagnostics(u: User = Depends(current_user)):
     if _bench_lock.locked():
         rep["benchmark"] = {"running": True}
     return rep
+
+
+# ------------------------------------------------------------ updates ---
+# The web container cannot rebuild itself.  It drops a request file into the
+# directory shared with the host; deploy/updater.sh (root cron, every minute)
+# downloads the release from the mirrors, verifies it and runs upgrade.sh, and
+# reports progress back through update-status.json / update.log.
+_latest_cache: dict = {"at": 0.0, "data": None}
+
+
+def _vtuple(v: str) -> tuple:
+    return tuple(int(x) if x.isdigit() else 0 for x in str(v).lstrip("v").split("."))
+
+
+def _fetch_latest(force: bool = False) -> dict:
+    import time
+    import httpx
+    if not force and _latest_cache["data"] and time.time() - _latest_cache["at"] < 300:
+        return _latest_cache["data"]
+    errors = []
+    for m in get_settings().update_mirrors:
+        try:
+            r = httpx.get(f"{m}/latest.json", timeout=8, follow_redirects=True)
+            r.raise_for_status()
+            d = r.json()
+            if not d.get("version") or not d.get("sha256"):
+                raise ValueError("latest.json 缺少 version / sha256")
+            data = {"ok": True, "mirror": m, **{k: d.get(k) for k in ("version", "date", "notes", "file", "size")}}
+            break
+        except Exception as e:  # noqa: BLE001
+            errors.append(f"{m}: {str(e)[:120]}")
+    else:
+        data = {"ok": False, "error": "；".join(errors) or "未配置更新源"}
+    _latest_cache.update(at=time.time(), data=data)
+    return data
+
+
+def _read_json(p) -> dict:
+    try:
+        return json.loads(p.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+@router.get("/system/update")
+def update_status(refresh: bool = False, u: User = Depends(current_user)):
+    import time
+    from ..version import __version__
+    run = get_settings().host_run_dir
+    latest = _fetch_latest(force=refresh)
+    status = _read_json(run / "update-status.json")
+    beat = run / "updater.heartbeat"
+    try:
+        updater_ok = time.time() - beat.stat().st_mtime < 180
+    except OSError:
+        updater_ok = False
+    try:
+        log_tail = (run / "update.log").read_text(errors="replace").splitlines()[-80:]
+    except OSError:
+        log_tail = []
+    return {"current": __version__, "latest": latest,
+            "update_available": bool(latest.get("ok") and _vtuple(latest["version"]) > _vtuple(__version__)),
+            "requested": (run / "update-request.json").exists(), "status": status, "log": log_tail,
+            "updater_ok": updater_ok, "mirrors": list(get_settings().update_mirrors)}
+
+
+@router.post("/system/update")
+def request_update(db: Session = Depends(get_db), u: User = Depends(current_user)):
+    run = get_settings().host_run_dir
+    if not run.is_dir():
+        raise APIError(409, "no_updater", "服务器上没有安装更新程序（旧版本安装）。请在服务器上执行一次 bash deploy/upgrade.sh")
+    req = run / "update-request.json"
+    if req.exists() or _read_json(run / "update-status.json").get("state") == "running":
+        raise APIError(409, "busy", "已有更新正在进行")
+    latest = _fetch_latest(force=True)
+    if not latest.get("ok"):
+        raise APIError(502, "no_mirror", f"无法获取最新版本：{latest.get('error')}")
+    try:
+        req.write_text(json.dumps({"requested_at": utcnow().isoformat(), "by": u.username,
+                                   "version": latest["version"]}))
+    except OSError as e:
+        raise APIError(500, "write_failed", f"无法写入更新请求：{e}")
+    audit(db, u, "system", "update", "request", {"version": latest["version"]})
+    db.commit()
+    return {"ok": True, "version": latest["version"]}
 
 
 @router.get("/audit")

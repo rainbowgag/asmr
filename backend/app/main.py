@@ -8,7 +8,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from .api import auth, channels, douyin, jobs, settings as settings_api, sources, system, templates
+from .api import auth, channels, douyin, jobs, settings as settings_api, sources, system, templates, uploads
 from .api.deps import (APIError, api_error_handler, http_error_handler, request_id, unhandled_error_handler,
                        validation_error_handler)
 from .config import get_settings
@@ -47,7 +47,7 @@ def create_app() -> FastAPI:
     app.add_exception_handler(Exception, unhandled_error_handler)
 
     for r in (auth.router, douyin.router, sources.router, templates.router, jobs.router, channels.router, settings_api.router,
-              system.router):
+              system.router, uploads.router):
         app.include_router(r)
 
     static = s.static_dir

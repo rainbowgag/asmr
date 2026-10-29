@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>YouTube 授权教程</title>
+<link rel="stylesheet" href="doc.css">
+</head>
+<body>
+<main>
+<h1>YouTube 授权教程：创建 Web 应用客户端 ID 和密钥</h1>
+<p class="sub">按顺序做完下面 8 步，就能让面板把视频上传到你的 YouTube 频道。整个过程约 10 分钟，只需要做一次。</p>
+
+<div class="toc"><ol>
+  <li><a href="#s1">创建 Google Cloud 项目</a></li>
+  <li><a href="#s2">启用 YouTube Data API v3</a></li>
+  <li><a href="#s3">配置 OAuth 同意屏幕（品牌信息）</a></li>
+  <li><a href="#s4">添加权限范围（Scopes）</a></li>
+  <li><a href="#s5">添加测试用户 / 发布应用</a></li>
+  <li><a href="#s6">创建“Web 应用”客户端，拿到 ID 和密钥</a></li>
+  <li><a href="#s7">填到面板并授权频道</a></li>
+  <li><a href="#s8">常见错误</a></li>
+</ol></div>
+
+<div class="note">本页里的两个地址已经换成<b>你这个面板</b>的地址（从面板“频道”页打开时）。如果显示的是“你的域名”，请回到面板 → <span class="ui">频道</span> 页面复制。</div>
+<table>
+  <tr><th style="width:38%">已获授权的 JavaScript 来源</th><td><code data-fill="origin">https://你的域名</code></td></tr>
+  <tr><th>已获授权的重定向 URI</th><td><code data-fill="redirect">https://你的域名/api/v1/oauth/youtube/callback</code></td></tr>
+</table>
+
+<h2 id="s1">第 1 步　创建 Google Cloud 项目</h2>
+<div class="step"><ol>
+  <li>用浏览器打开 <a href="https://console.cloud.google.com/" target="_blank" rel="noopener">https://console.cloud.google.com/</a>，登录 Google 账号（建议用拥有 YouTube 频道的那个账号）。第一次使用需要同意服务条款。</li>
+  <li>点页面左上角的<b>项目选择器</b>（显示“选择项目”或当前项目名）→ 右上角 <span class="ui">新建项目</span>。</li>
+  <li>项目名称随便填，例如 <code>asmr-autopub</code>，位置保持默认 → <span class="ui">创建</span>。</li>
+  <li>创建完成后，确认左上角已经切换到这个新项目。</li>
+</ol></div>
+
+<h2 id="s2">第 2 步　启用 YouTube Data API v3</h2>
+<div class="step"><ol>
+  <li>左侧菜单 → <span class="ui">API 和服务</span> → <span class="ui">库</span>（或直接打开 <a href="https://console.cloud.google.com/apis/library/youtube.googleapis.com" target="_blank" rel="noopener">YouTube Data API v3 页面</a>）。</li>
+  <li>搜索 <code>YouTube Data API v3</code>，点进去 → <span class="ui">启用</span>。</li>
+</ol></div>
+
+<h2 id="s3">第 3 步　配置 OAuth 同意屏幕（品牌信息）</h2>
+<div class="step"><ol>
+  <li>左侧菜单 → <span class="ui">API 和服务</span> → <span class="ui">OAuth 同意屏幕</span>。新版控制台会显示为 <b>Google Auth Platform</b>，点 <span class="ui">开始</span>。</li>
+  <li><b>应用信息</b>：应用名称填 <code>ASMR 自动发布</code>（随意）；用户支持电子邮件选你的邮箱 → 下一步。</li>
+  <li><b>受众群体</b>：选 <span class="ui">外部</span>（External）→ 下一步。</li>
+  <li><b>联系信息</b>：填你的邮箱 → 下一步 → 勾选同意政策 → <span class="ui">创建</span>。</li>
+</ol>
+<p class="note">如果让你填“已获授权的网域”，填面板域名的主域名即可（例如面板是 <code>2.example.com</code>，就填 <code>example.com</code>），不填也能用。</p></div>
+
+<h2 id="s4">第 4 步　添加权限范围（Scopes）</h2>
+<div class="step"><ol>
+  <li>在 Google Auth Platform 左侧选 <span class="ui">数据访问</span>（Data Access）；旧版界面是同意屏幕里的“范围”一步。</li>
+  <li>点 <span class="ui">添加或移除范围</span>，在列表或“手动添加范围”里加入下面两个：
+    <pre>https://www.googleapis.com/auth/youtube.upload
+https://www.googleapis.com/auth/youtube</pre></li>
+  <li>点 <span class="ui">更新</span> → <span class="ui">保存</span>。</li>
+</ol>
+<p>面板只用这两个权限：上传视频、读取频道信息和设置视频的公开状态/封面。</p></div>
+
+<h2 id="s5">第 5 步　添加测试用户 / 发布应用</h2>
+<div class="step">
+<p>新建的应用处于<b>测试</b>状态，只有“测试用户”能授权。两种做法选一种：</p>
+<ol>
+  <li><b>先测试</b>：左侧 <span class="ui">受众群体</span>（Audience）→ 测试用户 → <span class="ui">添加用户</span> → 填拥有频道的 Google 账号 → 保存。</li>
+  <li><b>长期使用（推荐）</b>：同一页点 <span class="ui">发布应用</span>，把状态改成“正式版”（In production）。</li>
+</ol>
+<div class="warn"><b>重要：</b>应用停留在“测试”状态时，Google 签发的授权令牌 <b>7 天后自动失效</b>，面板会提示“频道授权失效”，需要每周重新授权。点“发布应用”后令牌长期有效。只给自己用不需要通过 Google 审核：授权时会看到“Google 尚未验证此应用”，点 <span class="ui">高级</span> → <span class="ui">转至 ……（不安全）</span> 继续即可。</div>
+</div>
+
+<h2 id="s6">第 6 步　创建“Web 应用”客户端，拿到 ID 和密钥</h2>
+<div class="step"><ol>
+  <li>左侧 <span class="ui">客户端</span>（Clients）→ <span class="ui">创建客户端</span>；旧版界面是 <span class="ui">凭据</span> → <span class="ui">创建凭据</span> → <span class="ui">OAuth 客户端 ID</span>。</li>
+  <li><b>应用类型</b>选 <span class="ui">Web 应用</span>（一定不要选“桌面应用”）。名称随意，例如 <code>asmr-panel</code>。</li>
+  <li><b>已获授权的 JavaScript 来源</b> → <span class="ui">添加 URI</span>，粘贴：<br><code data-fill="origin">https://你的域名</code></li>
+  <li><b>已获授权的重定向 URI</b> → <span class="ui">添加 URI</span>，粘贴：<br><code data-fill="redirect">https://你的域名/api/v1/oauth/youtube/callback</code></li>
+  <li>点 <span class="ui">创建</span>。弹窗里会显示<b>客户端 ID</b>（以 <code>.apps.googleusercontent.com</code> 结尾）和<b>客户端密钥</b>（以 <code>GOCSPX-</code> 开头）。</li>
+  <li>马上复制这两个值，或点 <span class="ui">下载 JSON</span> 保存。新版控制台关闭弹窗后<b>不再显示完整密钥</b>，丢了只能再新建一个密钥。</li>
+</ol>
+<div class="warn">两个地址必须和面板显示的<b>完全一致</b>：是 <code>https</code>、不带 <code>:8443</code> 端口、末尾没有斜杠。修改后 Google 可能要等 5 分钟到几小时才生效。</div></div>
+
+<h2 id="s7">第 7 步　填到面板并授权频道</h2>
+<div class="step"><ol>
+  <li>回到面板 → <span class="ui">频道</span>。</li>
+  <li>把客户端 ID、客户端密钥分别粘贴到“Google OAuth 客户端”卡片里 → <span class="ui">保存客户端</span>。密钥会加密保存，页面只显示“已设置”。</li>
+  <li>点右上角 <span class="ui">+ 授权 YouTube 频道</span>，在 Google 页面选择账号；如果账号下有多个频道（品牌账号），选要发布视频的那个频道。</li>
+  <li>勾选允许全部权限 → 继续。回到面板后频道显示“正常”，点 <span class="ui">测试</span> 确认令牌有效。</li>
+  <li>在频道卡片里设置发布方式（公开 / 定时 / 私享）、每天条数和时间，保存。</li>
+</ol></div>
+
+<h2 id="s8">常见错误</h2>
+<table>
+  <tr><th style="width:34%">提示</th><th>原因和解决办法</th></tr>
+  <tr><td><code>redirect_uri_mismatch</code></td><td>第 6 步的重定向 URI 和面板显示的不一致。到客户端设置里改成一模一样（注意 https、端口、末尾斜杠），保存后等几分钟再试。</td></tr>
+  <tr><td><code>access_denied</code> / “此应用未经验证，只能由开发者批准的测试人员访问”</td><td>应用还在测试状态，而登录的账号不是测试用户。按第 5 步添加测试用户，或发布应用。</td></tr>
+  <tr><td>“Google 尚未验证此应用”</td><td>正常现象。点“高级” → “转至 ……（不安全）”。这是你自己的应用，只给自己用。</td></tr>
+  <tr><td>每隔 7 天提示频道授权失效</td><td>应用仍是测试状态。按第 5 步发布应用，然后重新授权一次。</td></tr>
+  <tr><td>上传成功但视频一直是“私享”，无法公开</td><td>Google 规定 2020 年 7 月 28 日之后创建、且未通过审核的 API 项目，上传的视频会被锁定为私享。需要提交 <a href="https://support.google.com/youtube/contact/yt_api_form" target="_blank" rel="noopener">YouTube API 合规审核表</a>，通过后面板会自动公开/定时公开。审核前可在 YouTube Studio 手动公开。</td></tr>
+  <tr><td><code>quotaExceeded</code>（配额用完）</td><td>每个项目默认每天 10,000 配额单位，上传视频消耗的配额远高于普通查询。面板会等到太平洋时间 0 点配额重置后自动继续；需要更多可在 Google Cloud 申请提高配额。</td></tr>
+  <tr><td>“长视频上传资格：未开通”</td><td>超过 15 分钟的视频需要频道先完成手机验证：打开 <a href="https://www.youtube.com/verify" target="_blank" rel="noopener">youtube.com/verify</a>。</td></tr>
+  <tr><td>无法设置自定义封面</td><td>频道需要开通“自定义缩略图”（同样需要手机验证）。视频照常发布，使用 YouTube 自动封面。</td></tr>
+</table>
+<p class="sub" style="margin-top:30px"><a href="guide.html">← 返回面板使用说明</a></p>
+</main>
+<script src="doc.js"></script>
+</body>
+</html>

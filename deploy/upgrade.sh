@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # 升级：备份 → 构建新镜像（保留旧镜像用于回滚）→ 迁移 → 重启。
 # 用法：把新版本代码覆盖到本目录后执行  sudo bash deploy/upgrade.sh
+# （面板“版本更新”的一键更新由 deploy/updater.sh 调用本脚本）
 set -euo pipefail
 cd "$(dirname "$0")/.."
 set -a; . ./.env; set +a
+bash deploy/install-updater.sh
 bash deploy/backup.sh
 if docker image inspect asmr-autopub:current >/dev/null 2>&1; then
   docker tag asmr-autopub:current asmr-autopub:previous

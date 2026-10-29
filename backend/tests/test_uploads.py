@@ -1,0 +1,279 @@
+"""Local uploads: one uploaded file -> one published video (real media, YouTube faked)."""
+import json
+import time as _time
+from pathlib import Path
+
+import pytest
+from sqlalchemy import select
+
+from .media_fixtures import make_broadcast
+from .test_pipeline import FakeYT, _drain, _fake_chat, _fake_image
+
+US = 1_000_000
+PW = "Str0ng!Passw0rd"
+
+
+@pytest.fixture(scope="module")
+def up_world(database, tmp_path_factory):
+    from app import settings_store
+    from app.core.template_schema import TemplateSpec
+    from app.db import session_scope
+    from app.models import Channel, Template, TemplateVersion
+    from app.security import encrypt
+    from app.youtube.client import Tokens
+
+    d = tmp_path_factory.mktemp("uploads")
+    with session_scope() as db:
+        settings_store.put(db, "encode", {"preset": "ultrafast"})
+        settings_store.put(db, "qc", {"speech_windows": 3, "window_s": 4, "decode_check": "sample"})
+        settings_store.put(db, "youtube", {"client_id": "cid.apps.googleusercontent.com"})
+        settings_store.put_secret(db, "google_client_secret", "secret")
+        settings_store.put_secret(db, "ai_text_key", "sk-test-aaaaaaaaaaaa")
+        settings_store.put(db, "auto_publication", True)
+        ch = Channel(yt_channel_id="UC_uploads", title="アップロード", confirmed=True, auth_status="ok",
+                     tokens_enc=encrypt(Tokens("at", "rt", _time.time() + 3600).to_json()),
+                     publish_mode="public", publish_slots=["20:00"], daily_limit=1)
+        db.add(ch)
+        tpl = Template(name="横屏")
+        db.add(tpl)
+        db.flush()
+        spec = TemplateSpec(**{
+            "background": {"color": "#202020"},
+            "video": {"source_width": 540, "source_height": 960,
+                      "crop_source_px": {"x": 0, "y": 0, "w": 540, "h": 960},
+                      "x": 656, "y": 0, "width": 608, "height": 1080},
+        }).model_dump()
+        tv = TemplateVersion(template_id=tpl.id, version=1, spec=spec)
+        db.add(tv)
+        db.flush()
+        tpl.current_version_id = tv.id
+        settings_store.put(db, "uploads", {"channel_id": ch.id, "template_id": tpl.id, "per_day": 2,
+                                           "publish_slots": ["09:00", "21:00"], "content_tags_ja": ["タッピング"],
+                                           "min_total_seconds": 10})
+        ids = {"channel": ch.id, "template": tpl.id}
+    ids["plain"] = make_broadcast(d / "plain.ts", 20, speech_at=[5])
+    ids["talky"] = make_broadcast(d / "talky.ts", 40, speech_at=[15])
+    return ids
+
+
+def _upload(path, **kw):
+    from app.db import session_scope
+    from app.jobs import uploads as U
+    from app.media.ffmpeg import ffprobe
+    with session_scope() as db:
+        job = U.create_upload_job(db, Path(path), ffprobe(path).duration_us, Path(path).name, **kw)
+        return job.id
+
+
+def _run_media():
+    from app.services import worker
+    while worker.media_tick():
+        pass
+
+
+def test_upload_as_is_keeps_frame_and_speech(up_world, monkeypatch):
+    from app.db import session_scope, utcnow
+    from app.jobs import handlers as H
+    from app.jobs import states as S
+    from app.media.ffmpeg import ffprobe
+    from app.models import Job, MediaFile, Publication
+    from zoneinfo import ZoneInfo
+
+    jid = _upload(up_world["plain"], use_template=False, template_id=None, remove_speech=False, title="私の動画")
+    _run_media()
+    with session_scope() as db:
+        job = db.get(Job, jid)
+        mf = db.scalars(select(MediaFile).where(MediaFile.session_id == job.config_snapshot["upload"]["session_id"])).one()
+        assert mf.status == "ok" and mf.vad_status == "skipped"     # no speech analysis requested
+        job.next_run_at = utcnow()
+    _drain("planner", H.handlers_for("planner"))
+    _drain("render", H.handlers_for("render"))
+    with session_scope() as db:
+        job = db.get(Job, jid)
+        assert job.stage == S.GENERATING, (job.stage, job.hold, job.error_message)
+        assert len(job.output["plan"]["pieces"]) == 1
+        final = job.output["final"]["path"]
+        assert job.output["qc"]["speech_ratio"] is None              # speech kept on purpose, not checked
+    info = ffprobe(final)
+    assert (info.width, info.height) == (540, 960)                   # original frame, no template
+    assert abs(info.duration_us - 20 * US) < 0.5 * US
+
+    monkeypatch.setattr("app.ai.providers.chat_json", _fake_chat)
+    yt = FakeYT()
+    yt.videos.update({f"other{i}": {} for i in range(100)})   # ids must not clash with other test modules
+    monkeypatch.setattr(H, "_yt_client", lambda db, ch: (yt, {"chunk_mb": 1}))
+    _drain("publish", H.handlers_for("publish"))
+    with session_scope() as db:
+        job = db.get(Job, jid)
+        assert job.stage == S.SCHEDULED, (job.stage, job.hold, job.error_message)
+        assert job.title == "私の動画"
+        pub = db.scalars(select(Publication).where(Publication.job_id == jid)).one()
+        # "public" channels publish uploads at the upload page's time slots
+        assert pub.publish_at.astimezone(ZoneInfo("Asia/Shanghai")).strftime("%H:%M") in ("09:00", "21:00")
+
+
+def test_upload_with_template_removes_speech(up_world, monkeypatch):
+    from app.core import intervals as iv
+    from app.db import session_scope, utcnow
+    from app.jobs import handlers as H
+    from app.jobs import states as S
+    from app.media.ffmpeg import ffprobe
+    from app.models import Job, RangeReservation, SpeechInterval
+
+    jid = _upload(up_world["talky"], use_template=True, template_id=up_world["template"], remove_speech=True)
+    _run_media()
+    with session_scope() as db:
+        db.get(Job, jid).next_run_at = utcnow()
+    _drain("planner", H.handlers_for("planner"))
+    with session_scope() as db:
+        job = db.get(Job, jid)
+        assert job.stage == S.RENDERING, (job.stage, job.hold, job.error_message)
+        sid = job.config_snapshot["upload"]["session_id"]
+        speech = [(s.start_us, s.end_us) for s in db.scalars(select(SpeechInterval).where(SpeechInterval.session_id == sid))]
+        assert iv.total(iv.intersect(speech, [(15 * US, 19 * US)])) > 2.5 * US
+        pieces = [(p["start_us"], p["end_us"]) for p in job.output["plan"]["pieces"]]
+        assert len(pieces) >= 2 and not iv.intersect(pieces, speech)
+        total = job.output["plan"]["total_us"]
+        assert 25 * US < total < 37 * US
+        # the whole file stays reserved for this job (retention must not delete it)
+        r = db.scalars(select(RangeReservation).where(RangeReservation.job_id == jid)).one()
+        assert (r.start_us, r.state) == (0, "reserved")
+    _drain("render", H.handlers_for("render"))
+    with session_scope() as db:
+        job = db.get(Job, jid)
+        assert job.stage == S.GENERATING, (job.stage, job.hold, job.error_message)
+        assert job.output["qc"]["speech_ratio"] is not None           # residual speech was checked
+        final = job.output["final"]["path"]
+    info = ffprobe(final)
+    assert (info.width, info.height) == (1920, 1080)                 # the template's canvas
+    assert abs(info.duration_us - total) < 0.5 * US
+
+
+def test_upload_fails_cleanly_when_everything_is_talk(up_world):
+    from app import settings_store
+    from app.db import session_scope, utcnow
+    from app.jobs import handlers as H
+    from app.jobs import states as S
+    from app.models import Job
+    with session_scope() as db:
+        settings_store.put(db, "uploads", {"min_total_seconds": 3600})
+    try:
+        jid = _upload(up_world["talky"], use_template=False, template_id=None, remove_speech=True)
+    finally:
+        with session_scope() as db:
+            settings_store.put(db, "uploads", {"min_total_seconds": 10})
+    _run_media()
+    with session_scope() as db:
+        db.get(Job, jid).next_run_at = utcnow()
+    _drain("planner", H.handlers_for("planner"))
+    with session_scope() as db:
+        job = db.get(Job, jid)
+        assert job.hold == S.BLOCKED and job.error_code == "upload_all_speech", (job.stage, job.hold, job.error_message)
+
+
+@pytest.fixture(scope="module")
+def client(database):
+    from fastapi.testclient import TestClient
+    from app.main import create_app
+    c = TestClient(create_app())
+    st = c.get("/api/v1/setup/status").json()
+    if st["needs_admin"]:
+        r = c.post("/api/v1/setup/admin", json={"username": "admin", "password": PW})
+    else:
+        r = c.post("/api/v1/auth/login", json={"username": "admin", "password": PW})
+    assert r.status_code == 200, r.text
+    c.headers.update({"X-CSRF-Token": r.json()["csrf_token"]})
+    return c
+
+
+def test_upload_api(up_world, client):
+    from app import settings_store
+    from app.db import session_scope
+    r = client.put("/api/v1/uploads/settings", json={"publish_slots": ["25:00"]})
+    assert r.status_code == 422
+    r = client.put("/api/v1/uploads/settings", json={"bogus": 1})
+    assert r.status_code == 422
+    r = client.put("/api/v1/uploads/settings", json={"channel_id": None})     # clearing must work
+    assert r.status_code == 200 and r.json()["settings"]["channel_id"] is None
+    data = Path(up_world["plain"]).read_bytes()
+    r = client.post("/api/v1/uploads", files={"file": ("a.mp4", data, "video/mp4")}, data={"use_template": "false"})
+    assert r.status_code == 422 and r.json()["code"] == "not_ready"          # no channel yet
+    r = client.put("/api/v1/uploads/settings", json={"channel_id": up_world["channel"], "title_mode": "filename"})
+    assert r.status_code == 200, r.text
+    r = client.post("/api/v1/uploads", files={"file": ("notes.txt", b"x", "text/plain")}, data={"use_template": "false"})
+    assert r.status_code == 422 and r.json()["code"] == "bad_type"
+    r = client.post("/api/v1/uploads", files={"file": ("夜のタッピング.ts", data, "video/mp2t")},
+                    data={"use_template": "false", "remove_speech": "false"})
+    assert r.status_code == 200, r.text
+    jid = r.json()["job_id"]
+    ov = client.get("/api/v1/uploads").json()
+    item = next(i for i in ov["items"] if i["id"] == jid)
+    assert item["filename"] == "夜のタッピング.ts" and item["kind"] == "upload"
+    from app.models import Job
+    with session_scope() as db:
+        assert db.get(Job, jid).config_snapshot["upload"]["title"] == "夜のタッピング"
+    # the hidden upload source never shows up as a live source
+    assert all(s.get("platform", "douyin") != "upload" and s.get("room_id") != "local"
+               for s in client.get("/api/v1/sources").json()["items"])
+    r = client.delete(f"/api/v1/uploads/{jid}")
+    assert r.status_code == 200
+    with session_scope() as db:
+        assert db.get(Job, jid).hold == "CANCELED"
+    with session_scope() as db:
+        settings_store.put(db, "uploads", {"title_mode": "ai"})
+
+
+def test_update_check_and_request(up_world, client, monkeypatch, tmp_path):
+    import httpx
+    from app.api import system as sysapi
+    from app.config import get_settings
+
+    class R:
+        def __init__(self, d): self.d = d
+        def raise_for_status(self): pass
+        def json(self): return self.d
+    monkeypatch.setattr(httpx, "get", lambda url, **kw: R({"version": "99.0.0", "sha256": "a" * 64,
+                                                           "file": "asmr-autopub-99.0.0.tar.gz", "notes": "x"}))
+    sysapi._latest_cache.update(at=0.0, data=None)
+    run = tmp_path / "run"
+    object.__setattr__(get_settings(), "host_run_dir", run)      # Settings is a frozen dataclass
+    try:
+        r = client.get("/api/v1/system/update?refresh=true").json()
+        assert r["update_available"] and r["latest"]["version"] == "99.0.0" and not r["updater_ok"]
+        assert client.post("/api/v1/system/update").status_code == 409      # no updater installed
+        run.mkdir()
+        (run / "updater.heartbeat").touch()
+        r = client.post("/api/v1/system/update")
+        assert r.status_code == 200, r.text
+        assert json.loads((run / "update-request.json").read_text())["version"] == "99.0.0"
+        assert client.post("/api/v1/system/update").status_code == 409      # already requested
+        assert client.get("/api/v1/system/update").json()["requested"] is True
+    finally:
+        object.__setattr__(get_settings(), "host_run_dir", Path("/run/asmr"))
+        sysapi._latest_cache.update(at=0.0, data=None)
+
+
+def test_mail_names_the_server(monkeypatch):
+    """Several panels share one mailbox: every mail says which server sent it."""
+    from app.config import get_settings
+    from app.notify import mailer
+    sent = []
+
+    class FakeSMTP:
+        def __init__(self, *a, **kw): pass
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def login(self, *a): pass
+        def send_message(self, msg): sent.append(msg)
+    monkeypatch.setattr(mailer.smtplib, "SMTP_SSL", FakeSMTP)
+    s = get_settings()
+    old = s.panel_name
+    object.__setattr__(s, "panel_name", "user7")
+    try:
+        mailer.send_mail({"host": "smtp.example.com", "from_addr": "a@example.com"}, None, ["b@example.com"],
+                         "[ASMR系统][错误] 任务失败", "正文")
+    finally:
+        object.__setattr__(s, "panel_name", old)
+    host = s.public_base_url.split("://")[1].split(":")[0].split("/")[0]
+    assert sent[0]["Subject"].startswith(f"[user7@{host}] [ASMR系统]")
+    assert f"服务器：user7@{host}" in sent[0].get_content()

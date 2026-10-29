@@ -41,6 +41,16 @@ https://m.yaml.uk:18443 {
 		}
 	}
 
+	# 一键安装源（主源）：install.sh、latest.json、源码包、说明文档。
+	# 文件在宿主机 /root/asmr-mirror，挂载到容器 /srv/asmr（mirror/setup-us.sh）
+	redir /asmr /asmr/
+	handle_path /asmr/* {
+		root * /srv/asmr
+		header Cache-Control "no-cache"
+		try_files {path} {path}/index.html
+		file_server
+	}
+
 	handle {
 		respond "forbidden" 403
 	}

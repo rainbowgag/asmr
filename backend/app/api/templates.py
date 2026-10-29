@@ -281,6 +281,8 @@ def delete_template(tid: int, db: Session = Depends(get_db), u: User = Depends(c
     if users:
         names = "、".join((x.display_name or x.room_id) for x in users[:5])
         raise APIError(409, "in_use", f"直播源「{names}」正在使用这个模板，请先给它换一个模板再删除")
+    if settings_store.get(db, "uploads").get("template_id") == tid:
+        raise APIError(409, "in_use", "“本地上传”正在使用这个模板，请先在本地上传页面换一个模板再删除")
     t.archived = True
     audit(db, u, "template", tid, "delete", {"name": t.name})
     db.commit()

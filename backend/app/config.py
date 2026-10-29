@@ -29,6 +29,9 @@ def _bool(name: str, default: bool) -> bool:
     return v.strip().lower() in ("1", "true", "yes", "on")
 
 
+DEFAULT_MIRRORS = ("https://m.yaml.uk:18443/asmr", "https://sui.yaml.uk:18443/asmr")
+
+
 @dataclass(frozen=True)
 class Settings:
     database_url: str
@@ -44,7 +47,18 @@ class Settings:
     ffmpeg_bin: str = "ffmpeg"
     ffprobe_bin: str = "ffprobe"
     worker_threads: int = 2
+    # release mirrors (latest.json + packages) and the directory shared with the
+    # host-side updater (deploy/updater.sh) for one-click updates
+    update_mirrors: tuple[str, ...] = DEFAULT_MIRRORS
+    host_run_dir: Path = Path("/run/asmr")
+    panel_name: str = ""           # the account name chosen at install (PANEL_NAME), shown in every e-mail
     extra: dict = field(default_factory=dict)
+
+    @property
+    def server_tag(self) -> str:
+        """Which panel an e-mail comes from, e.g. "user1@asmr.example.com"."""
+        host = self.public_base_url.split("://", 1)[-1].split("/", 1)[0].split(":", 1)[0]
+        return f"{self.panel_name}@{host}" if self.panel_name else host
 
     # ---- derived paths ----
     @property
@@ -89,4 +103,8 @@ def get_settings() -> Settings:
         ffmpeg_bin=_env("FFMPEG_BIN", "ffmpeg"),
         ffprobe_bin=_env("FFPROBE_BIN", "ffprobe"),
         worker_threads=_int("WORKER_THREADS", 2),
+        update_mirrors=tuple(m.strip().rstrip("/") for m in (_env("UPDATE_MIRRORS") or ",".join(DEFAULT_MIRRORS))
+                             .split(",") if m.strip()),
+        host_run_dir=Path(_env("HOST_RUN_DIR", "/run/asmr")),
+        panel_name=(_env("PANEL_NAME") or "").strip()[:64],
     )

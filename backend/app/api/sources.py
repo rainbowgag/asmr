@@ -102,7 +102,8 @@ def _cookie_for(db: Session, body: ResolveIn) -> str | None:
 
 @router.get("")
 def list_sources(db: Session = Depends(get_db), u: User = Depends(current_user)):
-    rows = db.scalars(select(LiveSource).where(LiveSource.deleted_at.is_(None)).order_by(LiveSource.id)).all()
+    rows = db.scalars(select(LiveSource).where(LiveSource.deleted_at.is_(None), LiveSource.platform != "upload")
+                      .order_by(LiveSource.id)).all()
     return {"items": [ser.source(s) for s in rows]}
 
 

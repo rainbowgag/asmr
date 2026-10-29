@@ -167,6 +167,18 @@ DEFAULTS: dict[str, Any] = {
         "fallback_templates": [],
         "description": "{title}\n\n{hashtags} #Shorts #ASMR",
     },
+    "uploads": {                           # local video uploads (one upload = one YouTube video)
+        "channel_id": None,
+        "template_id": None,               # used when an upload batch asks for a template
+        "use_template": True,
+        "remove_speech": False,            # cut out talking (Silero VAD) before publishing
+        "title_mode": "ai",                # ai: like live videos | filename: the file name
+        "content_tags_ja": [], "content_tags_en": [], "description": "",
+        "per_day": 1,                      # uploads published per channel and local day
+        "publish_slots": ["20:00"],
+        "min_piece_seconds": 3,            # speech removal: shorter quiet gaps are dropped
+        "min_total_seconds": 30,           # speech removal: refuse when less remains
+    },
     "mail": {
         "enabled": False, "host": "", "port": 465, "security": "ssl",   # ssl | starttls
         "username": "", "from_addr": "", "from_name": "ASMR 自动生产系统",
@@ -217,6 +229,20 @@ def put(db: Session, key: str, value: Any) -> None:
     if isinstance(DEFAULTS[key], dict):
         current = row.value if row else {}
         value = _deep_merge(current or {}, value)
+    if row is None:
+        db.add(Setting(key=key, value=value, updated_at=utcnow()))
+    else:
+        row.value = value
+        row.updated_at = utcnow()
+
+
+def replace(db: Session, key: str, changes: dict) -> None:
+    """Like ``put`` for a dict setting, but a ``None`` in ``changes`` clears that
+    field instead of being ignored by the deep merge."""
+    if not isinstance(DEFAULTS.get(key), dict):
+        raise KeyError(key)
+    value = {**get(db, key), **changes}
+    row = db.get(Setting, key)
     if row is None:
         db.add(Setting(key=key, value=value, updated_at=utcnow()))
     else:

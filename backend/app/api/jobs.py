@@ -166,7 +166,7 @@ def retry(jid: int, body: RetryIn, request: Request, db: Session = Depends(get_d
             if j.work_dir:
                 for n in ("thumbnail.jpg", "thumbnail.json", "metadata.json"):
                     (Path(j.work_dir) / n).unlink(missing_ok=True)
-        if body.from_stage == S.WAITING_MATERIAL:
+        if body.from_stage == S.WAITING_MATERIAL and j.kind != "upload":
             db.execute(update(RangeReservation).where(RangeReservation.job_id == jid,
                                                       RangeReservation.state == "reserved").values(state="released"))
         j.stage = body.from_stage

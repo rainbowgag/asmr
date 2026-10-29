@@ -60,7 +60,9 @@ export function Channels({ query }) {
     <div class="topbar"><h1>频道</h1><span class="spacer"></span>
       ${o.client_id_set && o.client_secret_set && html`<a class="btn primary" href="/api/v1/oauth/youtube/start">+ 授权 YouTube 频道</a>`}</div>
     ${msg && html`<div class=${'notice ' + msg[0]}>${msg[1]}${query.msg ? '：' + query.msg : ''}</div>`}
-    <div class="card"><h2>Google OAuth 客户端 ${o.client_id_set && o.client_secret_set ? html`<span class="badge b-ok">已配置</span>` : html`<span class="badge b-warn">未配置</span>`}</h2>
+    <div class="card"><h2>Google OAuth 客户端 ${o.client_id_set && o.client_secret_set ? html`<span class="badge b-ok">已配置</span>` : html`<span class="badge b-warn">未配置</span>`}
+        <a class="btn sm" style="float:right" href=${'/static/docs/youtube-oauth.html?redirect=' + encodeURIComponent(o.redirect_uri) + '&origin=' + encodeURIComponent(o.javascript_origin)}
+          target="_blank" rel="noopener">详细图文教程：创建客户端 ID 和密钥 ↗</a></h2>
       <ol class="small" style="margin-top:0;padding-left:18px;color:var(--text-2)">
         <li>在 Google Cloud Console 创建项目并启用 <b>YouTube Data API v3</b>。</li>
         <li>配置 OAuth 同意屏幕，添加作用域 youtube.upload 与 youtube；测试阶段把你的 Google 账号加入测试用户。</li>

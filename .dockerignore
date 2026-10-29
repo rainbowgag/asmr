@@ -10,3 +10,6 @@ backend/tests/
 frontend/tests/
 *.zip
 *.tar.gz
+run/
+mirror/
+tools/

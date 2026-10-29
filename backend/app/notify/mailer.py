@@ -11,6 +11,7 @@ from email.utils import formataddr, make_msgid
 
 import httpx
 
+from ..config import get_settings
 from ..security import check_public_url, redact
 
 
@@ -22,6 +23,10 @@ def send_mail(cfg: dict, password: str | None, recipients: list[str], subject: s
     """Returns the Message-ID.  Raises MailError on any failure."""
     if not cfg.get("host") or not recipients:
         raise MailError("SMTP 未配置主机或收件人")
+    # several panels may share one mailbox: every mail names the server it came from
+    s = get_settings()
+    subject = f"[{s.server_tag}] {subject}"
+    body = f"服务器：{s.server_tag}\n面板：{s.public_base_url}\n\n{body}"
     msg = EmailMessage()
     msg["Subject"] = subject
     msg["From"] = formataddr((cfg.get("from_name") or "", cfg.get("from_addr") or cfg.get("username") or ""))
@@ -52,7 +57,7 @@ def send_mail(cfg: dict, password: str | None, recipients: list[str], subject: s
 
 def send_webhook(url: str, secret: str | None, payload: dict) -> None:
     check_public_url(url, allowed_schemes=("https",))
-    body = json.dumps(payload, ensure_ascii=False).encode()
+    body = json.dumps({"server": get_settings().server_tag, **payload}, ensure_ascii=False).encode()
     headers = {"Content-Type": "application/json"}
     if secret:
         headers["X-Signature-SHA256"] = hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()

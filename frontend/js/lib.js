@@ -10,6 +10,24 @@ export { h, render, Fragment, useState, useEffect, useRef, useCallback, useMemo 
 let csrf = '';
 export const setCsrf = (t) => { csrf = t || ''; };
 
+// multipart upload with progress (fetch cannot report upload progress)
+export function uploadWithProgress(path, form, onProgress) {
+  return new Promise((resolve, reject) => {
+    const x = new XMLHttpRequest();
+    x.open('POST', '/api/v1' + path);
+    x.setRequestHeader('X-CSRF-Token', csrf);
+    x.upload.onprogress = (e) => e.lengthComputable && onProgress && onProgress(e.loaded / e.total);
+    x.onload = () => {
+      let data = {};
+      try { data = JSON.parse(x.responseText); } catch {}
+      if (x.status === 401) window.dispatchEvent(new CustomEvent('auth-lost'));
+      if (x.status >= 200 && x.status < 300) resolve(data); else reject(new ApiError(x.status, data));
+    };
+    x.onerror = () => reject(new Error('网络中断，上传失败'));
+    x.send(form);
+  });
+}
+
 export class ApiError extends Error {
   constructor(status, body) {
     super(body?.message || `HTTP ${status}`);

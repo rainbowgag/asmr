@@ -92,6 +92,16 @@ if [[ ! -f .env ]]; then
   c_ok "已生成 .env（数据库密码随机生成）"
 else
   c_ok "保留现有 .env"
+  old=$(grep -E '^DOMAIN=' .env | cut -d= -f2)
+  if [[ -n "$DOMAIN_ARG" && -n "$old" && "$old" != "$DOMAIN_ARG" ]]; then
+    sed -i "s#${old//./\\.}#$DOMAIN_ARG#g" .env
+    c_ok "域名已从 $old 改为 $DOMAIN_ARG（Google OAuth 的重定向 URI 也要同步修改）"
+  fi
+fi
+if [[ -n "${ASMR_ADMIN_USER:-}" ]]; then
+  # the panel's name in alert e-mails ("[用户名@域名] ...")
+  if grep -q '^PANEL_NAME=' .env; then sed -i "s/^PANEL_NAME=.*/PANEL_NAME=$ASMR_ADMIN_USER/" .env
+  else printf '\n# 通知邮件里显示的面板名（安装时设置的用户名）\nPANEL_NAME=%s\n' "$ASMR_ADMIN_USER" >> .env; fi
 fi
 set -a; . ./.env; set +a
 if [[ ! -s secrets/master_key ]]; then
@@ -137,6 +147,9 @@ if [[ ! -s backend/requirements.lock ]]; then
 fi
 
 # ------------------------------------------------------------------ 9 ---
+bash deploy/install-updater.sh
+c_ok "已安装一键更新程序（面板“系统设置 → 版本更新”）"
+
 step "启动数据库并迁移"
 docker compose up -d db
 for i in $(seq 1 60); do docker compose exec -T db pg_isready -U asmr -d asmr >/dev/null 2>&1 && break; sleep 2; done
@@ -152,6 +165,12 @@ for i in $(seq 1 60); do
 done
 [[ "$(docker inspect -f '{{.State.Health.Status}}' asmr-web-1)" == "healthy" ]] || die "网页服务未通过健康检查：docker compose logs web"
 c_ok "网页服务健康"
+
+if [[ -n "${ASMR_ADMIN_PASSWORD_FILE:-}" && -s "$ASMR_ADMIN_PASSWORD_FILE" ]]; then
+  step "设置面板管理员"
+  docker compose exec -T web python -m app.run set-admin "${ASMR_ADMIN_USER:-admin}" < "$ASMR_ADMIN_PASSWORD_FILE" \
+    || die "设置管理员密码失败"
+fi
 
 step "启动后台服务（录制、调度、合成、发布、通知）"
 docker compose --profile run up -d
@@ -178,7 +197,9 @@ cat <<EOF
  安装完成。请在浏览器打开：
    ${PUBLIC_BASE_URL}
    （或 https://${DOMAIN} ）
- 首次打开会要求设置管理员密码，然后按“首次设置”清单完成配置。
+ 用管理员账号登录（未设置过时首次打开会要求创建），然后按“首次设置”清单完成配置。
+ 使用说明：${PUBLIC_BASE_URL}/static/docs/guide.html
+ HTTPS 证书由 Caddy 自动申请，并在到期前自动续期（无需手动操作）。
 
  Google Cloud Console 中填写：
    已获授权的重定向 URI： ${OAUTH_REDIRECT_URI}
@@ -188,7 +209,7 @@ cat <<EOF
    docker compose --profile run ps          # 服务状态
    docker compose --profile run logs -f     # 实时日志
    bash deploy/backup.sh                    # 立即备份
-   bash deploy/upgrade.sh                   # 升级
+   bash deploy/upgrade.sh                   # 用本目录代码升级（面板里也可以一键更新）
    docker compose exec worker python -m app.run diagnose --bench 600   # 基准测试
  主密钥：$ROOT/secrets/master_key  ← 请另行安全备份
 ────────────────────────────────────────────────────────

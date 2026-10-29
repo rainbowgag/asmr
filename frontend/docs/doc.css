@@ -1,0 +1,40 @@
+:root {
+  --bg: #f6f5f9; --panel: #fff; --line: #e6e3ee; --text: #1f1b2b; --text-2: #5d5870; --accent: #6d5bd0;
+  --code-bg: #f1eff7; --warn-bg: #fdf3df; --warn: #8a5600; --info-bg: #e8f0fd; --info: #1f4f9e;
+  --font: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #15131c; --panel: #1d1a27; --line: #2f2b3d; --text: #ece9f5; --text-2: #b3adc6; --accent: #a294f5;
+    --code-bg: #26223a; --warn-bg: #3a2d12; --warn: #f0c36a; --info-bg: #1a2944; --info: #9cc0ff;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #15131c; --panel: #1d1a27; --line: #2f2b3d; --text: #ece9f5; --text-2: #b3adc6; --accent: #a294f5;
+  --code-bg: #26223a; --warn-bg: #3a2d12; --warn: #f0c36a; --info-bg: #1a2944; --info: #9cc0ff;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.75 var(--font); }
+main { max-width: 860px; margin: 0 auto; padding: 32px 16px 80px; }
+h1 { font-size: 26px; margin: 0 0 6px; }
+h2 { font-size: 20px; margin: 40px 0 10px; padding-top: 8px; border-top: 1px solid var(--line); }
+h3 { font-size: 16px; margin: 24px 0 6px; }
+.sub { color: var(--text-2); margin: 0 0 24px; }
+a { color: var(--accent); }
+code, pre { font-family: var(--mono); font-size: 13.5px; background: var(--code-bg); border-radius: 6px; }
+code { padding: 1px 6px; word-break: break-all; }
+pre { padding: 12px 14px; overflow-x: auto; white-space: pre-wrap; word-break: break-all; }
+ol, ul { padding-left: 22px; }
+li { margin: 4px 0; }
+.note, .warn { padding: 10px 14px; border-radius: 8px; margin: 12px 0; }
+.note { background: var(--info-bg); color: var(--info); }
+.warn { background: var(--warn-bg); color: var(--warn); }
+.toc { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 18px; }
+.toc ol { margin: 0; }
+table { border-collapse: collapse; width: 100%; margin: 10px 0; font-size: 14px; }
+th, td { border: 1px solid var(--line); padding: 6px 10px; text-align: left; vertical-align: top; }
+th { background: var(--panel); }
+.step { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 4px 18px 10px; margin: 14px 0; }
+.ui { display: inline-block; padding: 0 6px; border: 1px solid var(--line); border-radius: 5px; background: var(--panel);
+  font-size: 13.5px; white-space: nowrap; }

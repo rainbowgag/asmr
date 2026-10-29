@@ -7,10 +7,12 @@ import { AISettings } from './pages/ai.js';
 import { Channels } from './pages/channels.js';
 import { SystemPage } from './pages/system.js';
 import { Alerts } from './pages/alerts.js';
+import { Uploads } from './pages/uploads.js';
 
 const NAV = [
   ['dashboard', '仪表盘', '◎'],
   ['sources', '直播源', '●'],
+  ['uploads', '本地上传', '⇪'],
   ['templates', '模板编辑器', '▣'],
   ['ai', 'AI 设置', '✦'],
   ['channels', '频道', '▲'],
@@ -57,6 +59,7 @@ function Shell({ user, onLogout }) {
     case 'sources': body = id ? html`<${SourceDetail} id=${+id} />` : html`<${Sources} />`; break;
     case 'templates': body = id ? html`<${TemplateEditor} id=${+id} query=${route.query} />` : html`<${Templates} />`; break;
     case 'jobs': body = id ? html`<${JobDetail} id=${+id} />` : html`<${Dashboard} />`; break;
+    case 'uploads': body = html`<${Uploads} />`; break;
     case 'ai': body = html`<${AISettings} />`; break;
     case 'channels': body = html`<${Channels} query=${route.query} />`; break;
     case 'alerts': body = html`<${Alerts} />`; break;
@@ -68,7 +71,8 @@ function Shell({ user, onLogout }) {
       <div class="brand"><div class="brand-dot">♪</div>ASMR 自动生产</div>
       <nav class="nav">${NAV.map(([k, label, ico]) => html`<a href=${'#/' + k} class=${page === k ? 'on' : ''}>
         <span class="ico">${ico}</span>${label}${k === 'alerts' && alertCount > 0 && html`<span class="count">${alertCount}</span>`}</a>`)}</nav>
-      <div class="side-foot">${user} · <a href="#" onClick=${(e) => { e.preventDefault(); onLogout(); }}>退出</a></div>
+      <div class="side-foot"><a href="/static/docs/guide.html" target="_blank" rel="noopener">使用说明</a> ·
+        ${user} · <a href="#" onClick=${(e) => { e.preventDefault(); onLogout(); }}>退出</a></div>
     </aside>
     <main class="main">${body}</main>
   </div>`;

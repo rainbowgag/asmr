@@ -158,6 +158,13 @@ const routes = {
     metadata: { title: '【ASMR】タイトル', title_source: 'ai', description: 'd', tags: ['a'], thumbnail: { method: 'ai', width: 1280, height: 720, bytes: 100000, ai_error: '', frame: { output_time_us: 1e6, session_id: 1, session_time_us: 2e6 } } },
     material: null, publication: { status: 'uploading', video_id: null, confirmed_offset: 100, file_size: 1000, thumbnail_set: false, privacy: null, publish_at: null, published_at: null, remote_status: {}, url: null },
     has_video: true, has_thumbnail: true, config_snapshot: {} },
+  '/uploads': { settings: { channel_id: 1, template_id: 1, use_template: true, remove_speech: false, title_mode: 'ai', content_tags_ja: ['耳かき'],
+      content_tags_en: [], description: '', per_day: 2, publish_slots: ['12:00', '20:00'], min_piece_seconds: 3, min_total_seconds: 30 },
+    channels: [{ id: 1, title: 'ch', enabled: true, auth_status: 'ok' }], templates: [{ id: 1, name: 'T', width: 1920, height: 1080 }],
+    items: [{ ...job, kind: 'upload', filename: '夜.mp4', use_template: true, remove_speech: true }] },
+  '/system/update': { current: '2.3.0', latest: { ok: true, version: '2.4.0', date: '2026-11-01', notes: '新功能', mirror: 'https://m.example' },
+    update_available: true, requested: false, status: { state: 'done', from: '2.2', to: '2.3.0', at: now, message: 'ok' }, log: ['line'],
+    updater_ok: true, mirrors: ['https://m.example', 'https://b.example'] },
 };
 globalThis.fetch = async (url, opt = {}) => {
   const path = url.replace('/api/v1', '').split('?')[0];
@@ -174,8 +181,8 @@ const tick = (ms = 30) => new Promise((r) => setTimeout(r, ms));
 await import('../js/app.js');
 await tick(100);
 const pages = ['dashboard', 'sources', 'sources/1', 'templates', 'templates/1', 'jobs/7', 'ai', 'channels?oauth=ok', 'alerts',
-  'system/production', 'system/storage', 'system/mail', 'system/diagnostics', 'system/audit', 'system/account'];
-const expect = { dashboard: 'YouTube Shorts', sources: '添加直播源', 'sources/1': '录制连接', templates: '新建模板', 'templates/1': '贴纸库',
+  'system/production', 'system/storage', 'system/mail', 'system/diagnostics', 'system/audit', 'system/account', 'uploads', 'system/update'];
+const expect = { uploads: '去人声剪辑', 'system/update': '一键更新到 v2.4.0', dashboard: 'YouTube Shorts', sources: '添加直播源', 'sources/1': '录制连接', templates: '新建模板', 'templates/1': '贴纸库',
   'jobs/7': '选段清单', ai: '标题规则', 'channels?oauth=ok': '授权成功', alerts: '异常中心', 'system/production': '语音检测', 'system/storage': '磁盘保护',
   'system/mail': 'SMTP 设置', 'system/diagnostics': '基准', 'system/audit': '操作记录', 'system/account': '修改管理员密码' };
 let failed = 0;

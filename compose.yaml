@@ -14,6 +14,7 @@ x-app: &app
     - appdata:/data
     - ./plugins:/data/plugins:ro
     - ./secrets/master_key:/run/secrets/master_key:ro
+    - ./run:/run/asmr          # one-click update: request/status files shared with deploy/updater.sh
   depends_on:
     db: { condition: service_healthy }
   logging: &logging

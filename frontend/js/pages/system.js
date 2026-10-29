@@ -1,6 +1,6 @@
 import { html, useState, useEffect, get, post, put, Btn, Badge, Field, Switch, TagInput, useApi, useInterval, fmtTime, fmtBytes, toast, toastErr, go } from '../lib.js';
 
-const TABS = [['production', '生产参数'], ['storage', '存储与保留'], ['mail', '邮件通知'], ['diagnostics', '部署诊断'], ['audit', '操作记录'], ['account', '账号']];
+const TABS = [['production', '生产参数'], ['storage', '存储与保留'], ['mail', '邮件通知'], ['diagnostics', '部署诊断'], ['update', '版本更新'], ['audit', '操作记录'], ['account', '账号']];
 
 function useSection(key) {
   const st = useApi('/settings');
@@ -223,9 +223,42 @@ function Account() {
     <${Btn} kind="primary" onClick=${change}>修改密码<//></div>`;
 }
 
+const UPDATE_STATE = { running: ['b-accent', '正在更新'], done: ['b-ok', '更新完成'], failed: ['b-err', '更新失败'] };
+
+function Update() {
+  const u = useApi('/system/update');
+  const d = u.data;
+  const busy = d && (d.requested || d.status?.state === 'running');
+  useInterval(() => { if (busy) u.reload(); }, 4000);
+  if (!d) return html`<div class="muted">${u.error ? u.error.message : '加载中…'}</div>`;
+  const l = d.latest || {};
+  const st = d.status || {};
+  const start = async () => {
+    if (!confirm(`更新到 ${l.version}？\n更新时会先自动备份数据库，期间面板会重启 1–3 分钟，正在录制的直播会在当前分段结束后继续。`)) return;
+    await post('/system/update'); toast('已提交更新请求，服务器会在 1 分钟内开始更新', 'ok'); u.reload();
+  };
+  return html`<div class="card"><h2>版本更新</h2>
+      <div class="kv">
+        <div>当前版本</div><div><b>v${d.current}</b></div>
+        <div>最新版本</div><div>${l.ok ? html`<b>v${l.version}</b> <span class="muted small">${l.date || ''} · 来自 ${l.mirror}</span>` : html`<span class="err-text">${l.error || '未知'}</span>`}</div>
+        <div>更新程序</div><div>${d.updater_ok ? html`<span class="badge b-ok">运行中</span>` : html`<span class="badge b-warn">未检测到</span> <span class="small muted">需在服务器执行一次 bash deploy/upgrade.sh 安装</span>`}</div>
+        ${st.state && html`<div>上次更新</div><div><${Badge} s=${st.state} label=${(UPDATE_STATE[st.state] || [, st.state])[1]} />
+          <span class="small muted"> ${st.from ? `v${st.from} → ` : ''}${st.to ? 'v' + st.to : ''} · ${fmtTime(st.at)}</span>${st.message && html`<div class="small">${st.message}</div>`}</div>`}
+      </div>
+      ${l.ok && l.notes && html`<div class="notice info" style="white-space:pre-wrap;margin-top:12px">${l.notes}</div>`}
+      <div class="row" style="margin-top:12px">
+        <${Btn} onClick=${async () => u.setData(await get('/system/update?refresh=true'))}>检查更新<//>
+        <${Btn} kind="primary" disabled=${!d.update_available || busy || !d.updater_ok} onClick=${start}>
+          ${busy ? '更新中…' : d.update_available ? `一键更新到 v${l.version}` : '已是最新版本'}<//>
+      </div>
+      <p class="muted small">更新源：${d.mirrors.join('、')}（第一个不可用时自动用下一个）。更新前会自动备份数据库，失败可在服务器执行 bash deploy/rollback.sh 回滚。</p>
+    </div>
+    ${d.log.length > 0 && html`<div class="card"><h2>更新日志</h2><pre class="mono small" style="max-height:360px;overflow:auto;white-space:pre-wrap">${d.log.join('\n')}</pre></div>`}`;
+}
+
 export function SystemPage({ tab }) {
   const t = tab || 'production';
-  const body = { production: Production, storage: Storage, mail: Mail, diagnostics: Diagnostics, audit: Audit, account: Account }[t] || Production;
+  const body = { production: Production, storage: Storage, mail: Mail, diagnostics: Diagnostics, audit: Audit, account: Account, update: Update }[t] || Production;
   return html`<div class="topbar"><h1>系统设置</h1></div>
     <div class="tabs">${TABS.map(([k, l]) => html`<button class=${t === k ? 'on' : ''} onClick=${() => go('system/' + k)}>${l}</button>`)}</div>
     <${body} />`;

@@ -28,8 +28,9 @@ from ..media.qc import residual_speech_check, technical_check
 from ..media.render import (EncodeParams, Part, concat_parts, mix_bgm, part_done, plan_parts, render_outro_part,
                             render_part)
 from ..media.vad import VadConfig
-from ..models import (AIRequest, Asset, Channel, Exclusion, Job, LiveSource, Publication, RangeReservation,
-                      RecordingSession, TemplateVersion, TitleRecord)
+from ..core.template_schema import TemplateSpec
+from ..models import (AIRequest, Asset, Channel, Exclusion, Job, LiveSource, MediaFile, Publication,
+                      RangeReservation, RecordingSession, TemplateVersion, TitleRecord)
 from ..notify import alerts
 from ..security import decrypt, encrypt
 from . import material
@@ -91,6 +92,48 @@ def _plan_short(db, job: Job, src: LiveSource, snap: dict) -> S.Outcome:
                              selection_sha256=sha256_file(wd / "selection.json"))
 
 
+def _plan_upload(db, job: Job, snap: dict) -> S.Outcome:
+    """An uploaded file: the whole video, or only its speech-free spans."""
+    up = snap.get("upload") or {}
+    sid = int(up.get("session_id") or 0)
+    f = db.scalar(select(MediaFile).where(MediaFile.session_id == sid).order_by(MediaFile.seq).limit(1))
+    if f is None or f.status == "deleted":
+        raise S.Blocked("upload_missing", "上传的视频文件已不存在", "job_failed")
+    if f.status == "closed":
+        return S.Outcome.wait(15, "正在检查上传的视频")
+    if f.status != "ok" or not Path(f.path).exists():
+        raise S.Blocked("upload_bad", f"上传的视频无法使用：{f.vad_error or f.status}", "job_failed")
+    if up.get("remove_speech"):
+        if f.vad_status == "pending":
+            return S.Outcome.wait(30, "正在检测视频里的讲话")
+        if f.vad_status != "done":
+            raise S.Blocked("upload_vad", f"讲话检测失败：{f.vad_error or f.vad_status}", "job_failed")
+        pc = snap.get("pipeline") or settings_store.get(db, "pipeline")
+        pad_us = int(float(pc.get("speech_pad_s", 0.7)) * US)
+        m = material.session_material(db, db.get(RecordingSession, sid), pad_us, include_reserved=True)
+        min_piece = int(float(up.get("min_piece_seconds", 3)) * US)
+        spans = [(a, b) for a, b in m.usable if b - a >= min_piece]
+        total = sum(b - a for a, b in spans)
+        if total < float(up.get("min_total_seconds", 30)) * US:
+            raise S.Blocked("upload_all_speech", f"去掉讲话后只剩 {total / US:.0f} 秒，少于设置的最短 "
+                                                 f"{float(up.get('min_total_seconds', 30)):.0f} 秒", "job_failed")
+    else:
+        spans = [(f.session_offset_us, f.session_offset_us + int(f.duration_us))]
+        total = spans[0][1] - spans[0][0]
+    pieces = [{"order": i, "source_id": job.source_id, "session_id": sid, "start_us": a, "end_us": b}
+              for i, (a, b) in enumerate(spans)]
+    wd = work_dir(job.id)
+    plan = {"pieces": pieces, "total_us": total, "short_version": False, "kind": "upload", "job_id": job.id,
+            "source_id": job.source_id, "template_version_id": job.template_version_id,
+            "created_at": utcnow().isoformat()}
+    _write_json_atomic(wd / "selection.json", plan)
+    job.work_dir = str(wd)
+    note = (f"去人声后保留 {len(pieces)} 段，共 {total / US / 60:.1f} 分钟" if up.get("remove_speech")
+            else f"整段视频 {total / US / 60:.1f} 分钟")
+    return S.Outcome.advance(S.PLANNED, note, plan={"pieces": pieces, "total_us": total, "short_version": False},
+                             selection_sha256=sha256_file(wd / "selection.json"))
+
+
 def handle_waiting_material(job_id: int, hb) -> S.Outcome:
     with session_scope() as db:
         job = db.get(Job, job_id)
@@ -98,6 +141,8 @@ def handle_waiting_material(job_id: int, hb) -> S.Outcome:
         snap = _snapshot(job)
         if job.kind == "short":
             return _plan_short(db, job, src, snap)
+        if job.kind == "upload":
+            return _plan_upload(db, job, snap)
         pc = dict(snap.get("pipeline") or settings_store.get(db, "pipeline"))
         live_pc = settings_store.get(db, "pipeline")
         for k in ("shortfall_policy", "short_min_seconds"):   # follow the current setting, also for waiting jobs
@@ -156,9 +201,10 @@ def handle_planned(job_id: int, hb) -> S.Outcome:
             # loop: the same selection would fail again immediately.
             fails = int((job.output or {}).get("map_failures", 0)) + 1
             job.output = {**(job.output or {}), "map_failures": fails}
-            db.execute(update(RangeReservation).where(RangeReservation.job_id == job.id,
-                                                      RangeReservation.state == "reserved")
-                       .values(state="released"))
+            if job.kind != "upload":   # an upload keeps its file reserved for its whole life
+                db.execute(update(RangeReservation).where(RangeReservation.job_id == job.id,
+                                                          RangeReservation.state == "reserved")
+                           .values(state="released"))
             map_error = str(e)
             parts = None
         if parts is None and fails < 3:
@@ -175,11 +221,37 @@ def handle_planned(job_id: int, hb) -> S.Outcome:
 
 
 # ============================================================ RENDERING ===
+def passthrough_spec(src_w: int, src_h: int, max_side: int = 3840) -> dict:
+    """Template for an upload without template: the source frame as it is
+    (long side capped at 4K), nothing added."""
+    k = min(1.0, max_side / max(src_w, src_h))
+    w, h = max(16, round(src_w * k)), max(16, round(src_h * k))
+    w, h = w - w % 2, h - h % 2
+    return TemplateSpec(**{
+        "canvas": {"width": w, "height": h},
+        "background": {"color": "#000000"},
+        "video": {"source_width": src_w, "source_height": src_h,
+                  "crop_source_px": {"x": 0, "y": 0, "w": src_w, "h": src_h},
+                  "x": 0, "y": 0, "width": w, "height": h, "keep_aspect": True},
+        "stickers": [],
+    }).model_dump()
+
+
+def job_spec(db, job: Job) -> dict:
+    """The template spec a job renders with (uploads without template: pass-through)."""
+    if job.template_version_id:
+        tv = db.get(TemplateVersion, job.template_version_id)
+        if tv is None:
+            raise S.Blocked("template_missing", "任务引用的模板版本不存在", "job_failed")
+        return tv.spec
+    if job.kind != "upload":
+        raise S.Blocked("template_missing", "任务没有模板", "job_failed")
+    parts = json.loads((Path(job.work_dir) / "parts.json").read_text())
+    return passthrough_spec(int(parts[0]["src_w"]), int(parts[0]["src_h"]))
+
+
 def _load_render_inputs(db, job: Job):
-    tv = db.get(TemplateVersion, job.template_version_id)
-    if tv is None:
-        raise S.Blocked("template_missing", "任务引用的模板版本不存在", "job_failed")
-    spec = tv.spec
+    spec = job_spec(db, job)
     parts = [Part(**p) for p in json.loads((Path(job.work_dir) / "parts.json").read_text())]
     if not parts:
         raise S.Fatal("no_parts", "没有可合成的片段")
@@ -305,10 +377,11 @@ def handle_qc(job_id: int, hb) -> S.Outcome:
         thr = float(src.vad_threshold or vad_cfg.get("threshold", 0.5))
         max_ratio = float(src.qc_speech_ratio or 0.02)
         final_info = job.output.get("final") or {}
-        tv = db.get(TemplateVersion, job.template_version_id) if job.template_version_id else None
-        canvas = ((tv.spec if tv else {}) or {}).get("canvas") or {}
+        canvas = (job_spec(db, job) or {}).get("canvas") or {}
         if canvas.get("width") and canvas.get("height"):   # portrait templates render 1080x1920
             enc.width, enc.height = int(canvas["width"]), int(canvas["height"])
+        # an upload published as it is never had its talking checked or removed
+        check_speech = job.kind != "upload" or bool((snap.get("upload") or {}).get("remove_speech"))
     final = Path(final_info.get("path", ""))
     if not final.exists() or sha256_file(final) != final_info.get("sha256"):
         return S.Outcome(next_stage=S.RENDERING, note="成片缺失或校验不符，重新合成")
@@ -328,8 +401,11 @@ def handle_qc(job_id: int, hb) -> S.Outcome:
     speech_src = Path(final_info.get("speech_path") or final)
     if not speech_src.exists():
         speech_src = final
-    sp = residual_speech_check(speech_src, min(rep["duration_us"], int(final_info.get("speech_us") or rep["duration_us"])), cfg, windows=int(qc.get("speech_windows", 20)),
-                               window_s=int(qc.get("window_s", 30)), max_ratio=max_ratio, seed=job_id)
+    if check_speech:
+        sp = residual_speech_check(speech_src, min(rep["duration_us"], int(final_info.get("speech_us") or rep["duration_us"])), cfg, windows=int(qc.get("speech_windows", 20)),
+                                   window_s=int(qc.get("window_s", 30)), max_ratio=max_ratio, seed=job_id)
+    else:
+        sp = {"ok": True, "skipped": True, "speech_ratio": None, "longest_speech_us": None, "hits": []}
     report = {"technical": rep, "speech": sp}
     _write_json_atomic(Path(job.work_dir) / "qc_report.json", report)
 
@@ -346,7 +422,7 @@ def handle_qc(job_id: int, hb) -> S.Outcome:
                 if m1 and m2 and m1[0] == m2[0]:
                     db.add(Exclusion(session_id=m1[0], start_us=max(0, m1[1] - 2 * US),
                                      end_us=m2[1] + 2 * US, reason="qc_speech"))
-            if not give_up:
+            if not give_up and job.kind != "upload":
                 db.execute(update(RangeReservation).where(RangeReservation.job_id == job.id,
                                                           RangeReservation.state == "reserved")
                            .values(state="released"))
@@ -504,6 +580,20 @@ def _gen_title(job: Job, src: LiveSource, channel_id: int, short: bool = False) 
     raise S.Retryable("title_failed", "无法生成不重复的标题")
 
 
+def _given_title(job: Job, channel_id: int, title: str) -> dict:
+    """An upload's own title (typed in or its file name); a repeat gets a number."""
+    with session_scope() as db:
+        existing = db.scalar(select(TitleRecord).where(TitleRecord.job_id == job.id))
+        if existing:
+            return {"title": existing.title, "cover_text": "", "source": existing.source}
+        base = " ".join(title.split())[:100] or "ASMR"
+        for n in range(1, 100):
+            t = base if n == 1 else f"{base[:100 - len(str(n)) - 3]} ({n})"
+            if _claim_title(db, channel_id, job.id, t, "manual"):
+                return {"title": t, "cover_text": "", "source": "manual"}
+    raise S.Retryable("title_failed", "无法生成不重复的标题")
+
+
 def _gen_thumbnail(job: Job, title_info: dict, layout_crop: dict | None, spec: dict, bg_path: Path | None) -> dict:
     from PIL import Image
     from ..ai import providers as P
@@ -596,8 +686,7 @@ def handle_generating(job_id: int, hb) -> S.Outcome:
         if not job.channel_id:
             raise S.Blocked("no_channel", "直播源未绑定频道", "job_failed")
         ch = db.get(Channel, job.channel_id)
-        tv = db.get(TemplateVersion, job.template_version_id)
-        spec = tv.spec
+        spec = job_spec(db, job)
         bg_id = (spec.get("background") or {}).get("asset_id")
         bg = db.get(Asset, bg_id) if bg_id else None
         bg_path = Path(bg.path) if bg else None
@@ -608,7 +697,9 @@ def handle_generating(job_id: int, hb) -> S.Outcome:
     src_w, src_h = parts[0]["src_w"], parts[0]["src_h"]
     layout = resolve_layout(spec, src_w, src_h)
     is_short = job.kind == "short"
-    title_info = _gen_title(job, src, job.channel_id, short=is_short)
+    given = ((job.config_snapshot or {}).get("upload") or {}).get("title") if job.kind == "upload" else ""
+    title_info = (_given_title(job, job.channel_id, given) if given
+                  else _gen_title(job, src, job.channel_id, short=is_short))
     # Shorts: the feed never shows a custom thumbnail, so no cover is generated
     thumb = {"method": "none"} if is_short else _gen_thumbnail(job, title_info, layout.crop.as_dict(), spec, bg_path)
 
@@ -725,7 +816,12 @@ def handle_uploading(job_id: int, hb) -> S.Outcome:
             # at most N uploads per channel and local day (long videos: the channel's daily limit,
             # Shorts: shorts.per_day); the rest waits for the next day instead of piling up
             kind = job.kind or "long"
-            cap = int(settings_store.get(db, "shorts").get("per_day", 2)) if kind == "short" else int(ch.daily_limit or 1)
+            if kind == "short":
+                cap = int(settings_store.get(db, "shorts").get("per_day", 2))
+            elif kind == "upload":
+                cap = int(settings_store.get(db, "uploads").get("per_day", 1))
+            else:
+                cap = int(ch.daily_limit or 1)
             tz = ZoneInfo(ch.timezone or "Asia/Shanghai")
             now_l = datetime.now(tz)
             day0 = now_l.replace(hour=0, minute=0, second=0, microsecond=0)
@@ -734,8 +830,9 @@ def handle_uploading(job_id: int, hb) -> S.Outcome:
                 Publication.created_at >= day0.astimezone(timezone.utc))) or 0
             if done >= max(1, cap):
                 nxt = (day0 + timedelta(days=1, minutes=5))
+                label = {"short": "Shorts", "upload": "本地上传视频"}.get(kind, "长视频")
                 return S.Outcome.wait((nxt - now_l).total_seconds(),
-                                      f"今天已上传 {done} 条{'Shorts' if kind == 'short' else '长视频'}（上限 {cap}），明天再上传")
+                                      f"今天已上传 {done} 条{label}（上限 {cap}），明天再上传")
         if pub is None:
             key = _publication_key(db, job, ch)
             other = db.scalar(select(Publication).where(Publication.publication_key == key))
@@ -843,6 +940,12 @@ def handle_processing(job_id: int, hb) -> S.Outcome:
             limit = max(1, int(sh.get("per_day", 2)))
             if mode == "public":
                 mode = "scheduled"     # Shorts go out at their own time slots, not right after upload
+        elif kind == "upload":
+            up = settings_store.get(db, "uploads")
+            slots = up.get("publish_slots") or ["20:00"]
+            limit = max(1, int(up.get("per_day", 1)))
+            if mode == "public":
+                mode = "scheduled"     # uploads go out at the times set on the upload page
         ch_name = ch.title
     try:
         if not thumb_set and meta.get("thumbnail") and meta["thumbnail"].get("path"):

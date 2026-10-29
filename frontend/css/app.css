@@ -89,6 +89,10 @@ code, .mono { font-family: var(--mono); font-size: 12.5px; }
 hr { border: none; border-top: 1px solid var(--line); margin: 14px 0; }
 
 /* ---------- table ---------- */
+.dropzone { display: block; margin-top: 10px; padding: 28px 16px; text-align: center; color: var(--text-2);
+  border: 2px dashed var(--line-2); border-radius: var(--radius); background: var(--panel-2); cursor: pointer; }
+.dropzone:hover, .dropzone.on { border-color: var(--accent); background: var(--accent-soft); color: var(--text); }
+.err-text { color: var(--err); }
 .table { width: 100%; border-collapse: collapse; }
 .table th { text-align: left; font-weight: 600; color: var(--text-3); font-size: 12.5px; padding: 8px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }
 .table td { padding: 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
