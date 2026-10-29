@@ -32,7 +32,7 @@ function ChannelCard({ c, onChange }) {
     <div class="fields-3">
       <${Field} label="发布方式"><select value=${v.publish_mode} onChange=${(e) => set('publish_mode', e.target.value)}>
         <option value="private">保持私享（人工发布）</option><option value="scheduled">定时公开</option><option value="public">处理完成后立即公开</option></select><//>
-      <${Field} label="每日最多公开" hint="超出部分自动顺延"><input type="number" min="1" value=${v.daily_limit} onInput=${(e) => set('daily_limit', +e.target.value)} /><//>
+      <${Field} label="每天合成长视频条数" hint="每天最多做这么多条长视频，做好后立即发布（Shorts 另算）"><input type="number" min="1" value=${v.daily_limit} onInput=${(e) => set('daily_limit', +e.target.value)} /><//>
       <${Field} label="频道时区"><input value=${v.timezone} onInput=${(e) => set('timezone', e.target.value)} /><//>
     </div>
     <${Field} label="定时公开时间点" hint="HH:MM，可多个；冲突时顺延到下一个可用时段"><${TagInput} value=${v.publish_slots} onChange=${(x) => set('publish_slots', x)} placeholder="20:00" /><//>

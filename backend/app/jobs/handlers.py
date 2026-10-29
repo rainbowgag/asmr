@@ -29,7 +29,7 @@ from ..media.render import (EncodeParams, Part, concat_parts, mix_bgm, part_done
                             render_part)
 from ..media.vad import VadConfig
 from ..core.template_schema import TemplateSpec
-from ..models import (AIRequest, Asset, Channel, Exclusion, Job, LiveSource, MediaFile, Publication,
+from ..models import (AIRequest, Asset, Channel, Exclusion, Job, JobStep, LiveSource, MediaFile, Publication,
                       RangeReservation, RecordingSession, TemplateVersion, TitleRecord)
 from ..notify import alerts
 from ..security import decrypt, encrypt
@@ -143,6 +143,23 @@ def handle_waiting_material(job_id: int, hb) -> S.Outcome:
             return _plan_short(db, job, src, snap)
         if job.kind == "upload":
             return _plan_upload(db, job, snap)
+        # long videos: at most channel.daily_limit are made per local day; once made,
+        # they are published right away (no upload queue)
+        ch = db.get(Channel, job.channel_id) if job.channel_id else None
+        if ch is not None:
+            tz = ZoneInfo(ch.timezone or "Asia/Shanghai")
+            now_l = datetime.now(tz)
+            day0 = now_l.replace(hour=0, minute=0, second=0, microsecond=0)
+            made = db.scalar(select(func.count(func.distinct(JobStep.job_id))).join(Job, Job.id == JobStep.job_id).where(
+                Job.kind == "long", Job.channel_id == ch.id, Job.id != job.id,
+                (Job.hold.is_(None)) | (Job.hold.not_in([S.CANCELED, S.FAILED])),
+                JobStep.stage == S.WAITING_MATERIAL, JobStep.status == "ok",
+                JobStep.finished_at >= day0.astimezone(timezone.utc))) or 0
+            cap = max(1, int(ch.daily_limit or 1))
+            if made >= cap:
+                nxt = day0 + timedelta(days=1, minutes=5)
+                return S.Outcome.wait((nxt - now_l).total_seconds(),
+                                      f"今天已合成 {made} 条长视频（每天 {cap} 条），明天再合成")
         pc = dict(snap.get("pipeline") or settings_store.get(db, "pipeline"))
         live_pc = settings_store.get(db, "pipeline")
         for k in ("shortfall_policy", "short_min_seconds"):   # follow the current setting, also for waiting jobs
@@ -812,16 +829,15 @@ def handle_uploading(job_id: int, hb) -> S.Outcome:
         if not final.exists() or sha256_file(final) != job.output["final"]["sha256"]:
             raise S.Blocked("final_missing", "成片文件缺失或已改变，不能上传", "job_failed")
         pub = db.scalar(select(Publication).where(Publication.job_id == job.id))
-        if pub is None or (not pub.video_id and not pub.session_url_enc):
-            # at most N uploads per channel and local day (long videos: the channel's daily limit,
-            # Shorts: shorts.per_day); the rest waits for the next day instead of piling up
-            kind = job.kind or "long"
+        kind = job.kind or "long"
+        if kind != "long" and (pub is None or (not pub.video_id and not pub.session_url_enc)):
+            # at most N uploads per channel and local day (Shorts: shorts.per_day, local uploads:
+            # uploads.per_day); the rest waits for the next day.  Long videos are limited when
+            # they are made (WAITING_MATERIAL) and go out as soon as they are ready.
             if kind == "short":
                 cap = int(settings_store.get(db, "shorts").get("per_day", 2))
-            elif kind == "upload":
-                cap = int(settings_store.get(db, "uploads").get("per_day", 1))
             else:
-                cap = int(ch.daily_limit or 1)
+                cap = int(settings_store.get(db, "uploads").get("per_day", 1))
             tz = ZoneInfo(ch.timezone or "Asia/Shanghai")
             now_l = datetime.now(tz)
             day0 = now_l.replace(hour=0, minute=0, second=0, microsecond=0)
@@ -830,7 +846,7 @@ def handle_uploading(job_id: int, hb) -> S.Outcome:
                 Publication.created_at >= day0.astimezone(timezone.utc))) or 0
             if done >= max(1, cap):
                 nxt = (day0 + timedelta(days=1, minutes=5))
-                label = {"short": "Shorts", "upload": "本地上传视频"}.get(kind, "长视频")
+                label = {"short": "Shorts", "upload": "本地上传视频"}[kind]
                 return S.Outcome.wait((nxt - now_l).total_seconds(),
                                       f"今天已上传 {done} 条{label}（上限 {cap}），明天再上传")
         if pub is None:
@@ -946,6 +962,8 @@ def handle_processing(job_id: int, hb) -> S.Outcome:
             limit = max(1, int(up.get("per_day", 1)))
             if mode == "public":
                 mode = "scheduled"     # uploads go out at the times set on the upload page
+        else:
+            limit = 1000               # long videos are limited when made, never held back here
         ch_name = ch.title
     try:
         if not thumb_set and meta.get("thumbnail") and meta["thumbnail"].get("path"):

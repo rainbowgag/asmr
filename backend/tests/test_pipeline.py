@@ -399,26 +399,47 @@ def test_short_pipeline(world, monkeypatch, tmp_path):
         settings_store.put(db, "shorts", {"enabled": False})
 
 
-def test_daily_upload_cap(world, monkeypatch):
-    """Only channel.daily_limit long videos are uploaded per day; the next one waits."""
-    from app.db import session_scope
+def test_daily_cap_limits_making_not_publishing(world, monkeypatch):
+    """channel.daily_limit long videos are *made* per day; a finished one is never held back."""
+    from app.db import session_scope, utcnow
     from app.jobs import handlers as H
     from app.jobs import states as S
-    from app.models import Job, Publication
+    from app.models import Job, JobStep, Publication
     with session_scope() as db:
         pub = db.scalars(select(Publication).join(Job, Job.id == Publication.job_id).where(Job.kind == "long")).first()
         pub.video_id = pub.video_id or "vid_today"          # one long video uploaded today
         done = db.get(Job, pub.job_id)
-        j = Job(source_id=done.source_id, channel_id=done.channel_id, stage=S.UPLOADING, kind="long",
-                template_version_id=done.template_version_id, config_snapshot={}, output=dict(done.output),
-                work_dir=done.work_dir)
-        db.add(j)
+        # a long video was already planned (made) today on this channel
+        made = Job(source_id=done.source_id, channel_id=done.channel_id, stage=S.RENDERING, kind="long",
+                   template_version_id=done.template_version_id, config_snapshot={}, output={})
+        db.add(made)
         db.flush()
-        jid = j.id
-    out = H.handle_uploading(jid, None)
-    assert out.wait_s and out.wait_s > 0 and "今天已上传" in out.note, (out.note, out.wait_s)
+        db.add(JobStep(job_id=made.id, stage=S.WAITING_MATERIAL, status="ok", started_at=utcnow(), finished_at=utcnow()))
+        waiting = Job(source_id=done.source_id, channel_id=done.channel_id, stage=S.WAITING_MATERIAL, kind="long",
+                      template_version_id=done.template_version_id, config_snapshot={}, output={})
+        ready = Job(source_id=done.source_id, channel_id=done.channel_id, stage=S.UPLOADING, kind="long",
+                    template_version_id=done.template_version_id, config_snapshot={}, output=dict(done.output),
+                    work_dir=done.work_dir)
+        db.add_all([waiting, ready])
+        db.flush()
+        wid, rid, mid = waiting.id, ready.id, made.id
+    out = H.handle_waiting_material(wid, None)
+    assert out.wait_s and out.wait_s > 0 and "今天已合成" in out.note, (out.note, out.wait_s)
+    # the finished one is not queued behind the daily limit: it goes straight on towards YouTube
+    class PastTheCap(Exception):
+        pass
+
+    def no_youtube(db, ch):
+        raise PastTheCap()
+    monkeypatch.setattr(H, "_yt_client", no_youtube)
+    try:
+        out = H.handle_uploading(rid, None)
+    except (PastTheCap, S.Blocked):     # reached the upload (or the duplicate check before it)
+        out = None
+    assert out is None or "今天已上传" not in (out.note or ""), out.note
     with session_scope() as db:
-        db.get(Job, jid).hold = S.CANCELED
+        for x in (wid, rid, mid):
+            db.get(Job, x).hold = S.CANCELED
 
 
 def test_shortfall_makes_shorter_video(world):
