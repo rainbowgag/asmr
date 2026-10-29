@@ -64,16 +64,35 @@ def set_oauth_client(body: OAuthClientIn, db: Session = Depends(get_db), u: User
     return {"ok": True}
 
 
-@router.get("/oauth/youtube/start")
-def oauth_start(request: Request, channel_pk: int | None = None, db: Session = Depends(get_db),
-                ws=Depends(current_session)):
+def _new_auth_url(db: Session, user_id: int, channel_pk: int | None) -> str:
     yt = settings_store.get(db, "youtube")
     if not yt.get("client_id") or not settings_store.get_secret(db, "google_client_secret"):
         raise APIError(422, "oauth_config", "请先填写 Google OAuth 客户端 ID 和密钥")
     state = new_token(24)
-    db.add(OAuthState(state=state, user_id=ws.user_id, channel_pk=channel_pk))
+    db.add(OAuthState(state=state, user_id=user_id, channel_pk=channel_pk))
     db.commit()
-    return RedirectResponse(Y.auth_url(yt["client_id"], get_settings().oauth_redirect_uri, state), status_code=302)
+    return Y.auth_url(yt["client_id"], get_settings().oauth_redirect_uri, state)
+
+
+@router.get("/oauth/youtube/start")
+def oauth_start(request: Request, channel_pk: int | None = None, db: Session = Depends(get_db),
+                ws=Depends(current_session)):
+    return RedirectResponse(_new_auth_url(db, ws.user_id, channel_pk), status_code=302)
+
+
+@router.post("/oauth/youtube/link")
+def oauth_link(channel_pk: int | None = None, db: Session = Depends(get_db), u: User = Depends(current_user)):
+    """The same authorisation link as /start, returned as text so it can be opened in the
+    remote browser (already signed in to Google / YouTube).  The callback needs no panel
+    session: the one-time state in the link is what identifies the request."""
+    return {"url": _new_auth_url(db, u.id, channel_pk), "expires_in": 1800}
+
+
+@router.get("/oauth/youtube/link-status")
+def oauth_link_status(state: str, db: Session = Depends(get_db), u: User = Depends(current_user)):
+    """The callback deletes the state, so a vanished state means Google sent the user back."""
+    st = db.get(OAuthState, state)
+    return {"pending": st is not None and st.user_id == u.id}
 
 
 @router.get("/oauth/youtube/callback")

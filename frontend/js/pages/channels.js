@@ -1,4 +1,4 @@
-import { html, useState, useEffect, get, post, put, del, Btn, Badge, Field, Switch, TagInput, useApi, toast } from '../lib.js';
+import { html, useState, useEffect, get, post, put, del, Btn, Badge, Field, Modal, Switch, TagInput, useApi, useInterval, toast, toastErr } from '../lib.js';
 
 const OAUTH_MSG = {
   ok: ['ok', '授权成功，请核对下面的频道 ID 与名称后点击“确认绑定”。'],
@@ -11,7 +11,50 @@ const OAUTH_MSG = {
 
 const CATEGORIES = [['22', '人物与博客'], ['24', '娱乐'], ['10', '音乐'], ['26', '方法与风格'], ['27', '教育']];
 
-function ChannelCard({ c, onChange }) {
+// Authorise inside the server's remote browser (already signed in to Google / YouTube):
+// the panel makes a one-time link, copies it, and opens /browser/; the user pastes it into
+// the remote browser's address bar.  The callback needs no panel login, so binding finishes
+// there and this dialog notices it by polling the channel list.
+function RemoteAuth({ channelPk, onClose, onDone }) {
+  const [url, setUrl] = useState('');
+  const [copied, setCopied] = useState(false);
+  const [err, setErr] = useState('');
+  const [doneMsg, setDoneMsg] = useState('');
+  useEffect(() => {
+    (async () => {
+      try {
+        const r = await post('/oauth/youtube/link' + (channelPk ? `?channel_pk=${channelPk}` : ''));
+        setUrl(r.url);
+        try { await navigator.clipboard.writeText(r.url); setCopied(true); } catch { setCopied(false); }
+      } catch (e) { setErr(e.message); }
+    })();
+  }, []);
+  useInterval(async () => {
+    if (!url || doneMsg) return;
+    try {
+      const state = new URL(url).searchParams.get('state');
+      if ((await get('/oauth/youtube/link-status?state=' + encodeURIComponent(state))).pending) return;
+      const d = await get('/channels');
+      const ok = d.items.filter((x) => x.auth_status === 'ok').map((x) => x.title).filter(Boolean);
+      setDoneMsg(ok.length ? ok.join('、') : '（没有找到已授权的频道，请看频道卡片上的提示）');
+      onDone();
+    } catch {}
+  }, 3000);
+  const copy = async () => { try { await navigator.clipboard.writeText(url); setCopied(true); toast('已复制'); } catch { toastErr('复制失败，请手动选中下面的链接复制'); } };
+  return html`<${Modal} title="在远程浏览器中授权 YouTube 频道" onClose=${onClose} wide>
+    ${err ? html`<div class="notice err">${err}</div>` : doneMsg ? html`<div class="notice ok">授权流程已结束，Google 已跳回面板。当前已授权的频道：${doneMsg}。如果远程浏览器里显示“拒绝”或出错，关掉这个窗口重新点授权即可。</div>` : html`
+      <ol style="padding-left:18px;margin-top:0">
+        <li>远程浏览器已在新标签页打开（没打开就点 <a href="/browser/" target="_blank" rel="noopener">这里</a>）。</li>
+        <li>在远程浏览器里点一下地址栏，按 <b>Ctrl+V</b> 粘贴授权链接${copied ? '（已复制）' : '（先点下面的“复制链接”）'}，回车。</li>
+        <li>选择拥有频道的 Google 账号（如果账号下有多个频道，选要发布视频的那个），点“继续 / 允许”。</li>
+        <li>远程浏览器跳回面板（显示登录页也没关系）即完成，这里会自动显示结果。</li>
+      </ol>
+      <div class="row"><code style="flex:1;max-height:64px;overflow:auto;word-break:break-all">${url || '生成中…'}</code><${Btn} sm disabled=${!url} onClick=${copy}>复制链接<//></div>
+      <p class="small muted">链接 30 分钟内有效、只能用一次。粘贴不进去时，可以展开远程浏览器左侧的侧边栏，用“剪贴板”把链接粘过去。</p>`}
+  <//>`;
+}
+
+function ChannelCard({ c, onChange, onRemoteAuth }) {
   const [v, setV] = useState({ ...c });
   const [test, setTest] = useState(null);
   const set = (k, x) => setV({ ...v, [k]: x });
@@ -25,7 +68,8 @@ function ChannelCard({ c, onChange }) {
       ${!c.confirmed && c.authorized && html`<span class="badge b-warn">待确认</span>`}<span class="spacer"></span>
       ${!c.confirmed && c.authorized && html`<${Btn} kind="primary" sm onClick=${async () => onChange(await post(`/channels/${c.id}/confirm`))}>确认绑定<//>`}
       <${Btn} sm onClick=${async () => { setTest(null); try { setTest({ ok: true, ...(await post(`/channels/${c.id}/test`)) }); } catch (e) { setTest({ ok: false, error: e.message }); } }}>测试连接<//>
-      <a class="btn sm" href=${`/api/v1/oauth/youtube/start?channel_pk=${c.id}`}>重新授权</a>
+      <${Btn} sm onClick=${() => onRemoteAuth(c.id)}>重新授权（远程浏览器）<//>
+      <a class="btn sm ghost" href=${`/api/v1/oauth/youtube/start?channel_pk=${c.id}`}>本机浏览器授权</a>
     </h2>
     ${c.last_error && html`<div class="notice err">${c.last_error}</div>`}
     ${test && html`<div class=${'notice ' + (test.ok ? 'ok' : 'err')}>${test.ok ? `令牌有效 · 长视频上传资格：${test.long_uploads || '未知'}${test.long_uploads && test.long_uploads !== 'allowed' ? '（超过 15 分钟的视频需要先在 YouTube 完成手机验证）' : ''}` : test.error}</div>`}
@@ -78,13 +122,18 @@ export function Channels({ query }) {
   const { data, reload } = useApi('/channels');
   const [cid, setCid] = useState('');
   const [secret, setSecret] = useState('');
+  const [remote, setRemote] = useState(null);
+  // open the remote browser tab inside the click, before any await (popup blockers)
+  const openRemote = (pk) => { window.open('/browser/', '_blank', 'noopener'); setRemote({ pk }); };
   if (!data) return html`<div class="muted">加载中…</div>`;
   const o = data.oauth;
   const msg = query.oauth && OAUTH_MSG[query.oauth];
   const copy = (t) => { navigator.clipboard?.writeText(t); toast('已复制'); };
   return html`
     <div class="topbar"><h1>频道</h1><span class="spacer"></span>
-      ${o.client_id_set && o.client_secret_set && html`<a class="btn primary" href="/api/v1/oauth/youtube/start">+ 授权 YouTube 频道</a>`}</div>
+      ${o.client_id_set && o.client_secret_set && html`
+        <a class="btn ghost" href="/api/v1/oauth/youtube/start" title="在你现在用的浏览器里登录 Google 并授权">本机浏览器授权</a>
+        <${Btn} kind="primary" onClick=${() => openRemote(null)}>+ 授权 YouTube 频道（远程浏览器）<//>`}</div>
     ${msg && html`<div class=${'notice ' + msg[0]}>${msg[1]}${query.msg ? '：' + query.msg : ''}</div>`}
     ${data.brand && html`<${BrandCard} b=${data.brand} onSaved=${reload} copy=${copy} />`}
     <div class="card"><h2>Google OAuth 客户端 ${o.client_id_set && o.client_secret_set ? html`<span class="badge b-ok">已配置</span>` : html`<span class="badge b-warn">未配置</span>`}
@@ -102,11 +151,14 @@ export function Channels({ query }) {
       </div>
       <div class="notice warn">注意：Google 规定 2020 年 7 月 28 日之后创建、且未通过 YouTube API 审核的项目，上传的视频会被锁定为私享。要自动公开，需要在 Google Cloud 提交 YouTube API 合规审核。未过审前，系统会把视频正常上传为私享并提示。</div>
       <div class="fields-2">
-        <${Field} label="客户端 ID"><input value=${cid} onInput=${(e) => setCid(e.target.value)} placeholder=${o.client_id_set ? '已设置（输入可替换）' : 'xxxx.apps.googleusercontent.com'} /><//>
-        <${Field} label="客户端密钥"><input type="password" value=${secret} onInput=${(e) => setSecret(e.target.value)} placeholder=${o.client_secret_set ? '已设置（输入可替换）' : 'GOCSPX-...'} autocomplete="off" /><//>
+        <${Field} label="客户端 ID"><input name="google-oauth-client-id" value=${cid} onInput=${(e) => setCid(e.target.value)} placeholder=${o.client_id_set ? '已设置（输入可替换）' : 'xxxx.apps.googleusercontent.com'}
+          autocomplete="off" data-lpignore="true" data-1p-ignore spellcheck="false" /><//>
+        <${Field} label="客户端密钥"><input name="google-oauth-client-secret" type="text" class="secret-text" value=${secret} onInput=${(e) => setSecret(e.target.value)} placeholder=${o.client_secret_set ? '已设置（输入可替换）' : 'GOCSPX-...'}
+          autocomplete="off" data-lpignore="true" data-1p-ignore spellcheck="false" /><//>
       </div>
       <${Btn} kind="primary" disabled=${!cid} onClick=${async () => { await put('/channels/oauth-client', { client_id: cid, client_secret: secret || null }); setCid(''); setSecret(''); reload(); toast('已保存', 'ok'); }}>保存客户端<//>
     </div>
     ${data.items.length === 0 ? html`<div class="card"><div class="empty">还没有绑定频道</div></div>` :
-      data.items.map((c) => html`<${ChannelCard} key=${c.id + c.auth_status + c.confirmed} c=${c} onChange=${() => reload()} />`)}`;
+      data.items.map((c) => html`<${ChannelCard} key=${c.id + c.auth_status + c.confirmed} c=${c} onChange=${() => reload()} onRemoteAuth=${openRemote} />`)}
+    ${remote && html`<${RemoteAuth} channelPk=${remote.pk} onClose=${() => setRemote(null)} onDone=${reload} />`}`;
 }

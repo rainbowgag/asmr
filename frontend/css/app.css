@@ -233,3 +233,5 @@ input.num { width: 90px; font-variant-numeric: tabular-nums; }
 .asset-grid .a img { width: 100%; height: 48px; object-fit: contain; display: block; }
 .thumb { width: 100%; border-radius: 8px; border: 1px solid var(--line); display: block; }
 video.player { width: 100%; border-radius: 8px; background: #000; max-height: 420px; }
+/* shown as dots without type=password, so password managers do not autofill the panel login here */
+.secret-text { -webkit-text-security: disc; }

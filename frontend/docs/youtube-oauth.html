@@ -84,12 +84,20 @@ https://www.googleapis.com/auth/youtube</pre></li>
 <div class="warn">两个地址必须和面板显示的<b>完全一致</b>：是 <code>https</code>、不带 <code>:8443</code> 端口、末尾没有斜杠。修改后 Google 可能要等 5 分钟到几小时才生效。</div></div>
 
 <h2 id="s7">第 7 步　填到面板并授权频道</h2>
-<div class="step"><ol>
-  <li>回到面板 → <span class="ui">频道</span>。</li>
-  <li>把客户端 ID、客户端密钥分别粘贴到“Google OAuth 客户端”卡片里 → <span class="ui">保存客户端</span>。密钥会加密保存，页面只显示“已设置”。</li>
-  <li>点右上角 <span class="ui">+ 授权 YouTube 频道</span>，在 Google 页面选择账号；如果账号下有多个频道（品牌账号），选要发布视频的那个频道。</li>
-  <li>勾选允许全部权限 → 继续。回到面板后频道显示“正常”，点 <span class="ui">测试</span> 确认令牌有效。</li>
-  <li>在频道卡片里设置发布方式（公开 / 定时 / 私享）、每天条数和时间，保存。</li>
+<div class="step">
+<p class="note">客户端 ID 和密钥只是告诉 Google“这是哪个应用”，<b>还没有授权任何频道</b>。必须由频道所有者再点一次“授权”同意，面板才能拿到这个频道的上传权限（只需要做一次，之后长期有效）。</p>
+<ol>
+  <li>回到面板 → <span class="ui">频道</span>。把客户端 ID、客户端密钥分别粘贴到“Google OAuth 客户端”卡片里 → <span class="ui">保存客户端</span>。密钥会加密保存，页面只显示“已设置”。<br>
+  <span class="small">注意：如果浏览器自动把面板的用户名/密码填进了这两个框，先清空再粘贴。</span></li>
+  <li>点右上角 <span class="ui">+ 授权 YouTube 频道（远程浏览器）</span>（推荐，远程浏览器里已经登录了 YouTube）：
+    <ul>
+      <li>面板会在新标签页打开远程浏览器，并把一次性授权链接复制到剪贴板；</li>
+      <li>在远程浏览器里点地址栏，按 <b>Ctrl+V</b> 粘贴，回车；</li>
+      <li>选择拥有频道的 Google 账号（有多个频道的品牌账号时，选要发布视频的那个）→ 勾选全部权限 → 继续；</li>
+      <li>远程浏览器跳回面板（显示面板登录页也没关系）就完成了，面板上的对话框会自动显示结果。</li>
+    </ul>
+    也可以点 <span class="ui">本机浏览器授权</span>，在你自己的浏览器里登录 Google 完成同样的步骤。</li>
+  <li>频道显示“已授权”后，点 <span class="ui">测试连接</span> 确认令牌有效；在频道卡片里设置发布方式（公开 / 定时 / 私享）和每天合成条数，保存。</li>
 </ol></div>
 
 <h2 id="brand">第 8 步　品牌塑造（应用网域）与 Google 验证</h2>
