@@ -79,7 +79,8 @@ function PublishDialog({ data, ids, onClose, onDone }) {
   const s = data.settings;
   const hasTpl = data.templates.length > 0;
   const [o, setO] = useState({
-    channel_id: s.channel_id || data.effective_channel_id || '', use_template: !!s.use_template && hasTpl,
+    channel_id: s.channel_id || data.effective_channel_id || '',
+    template_mode: hasTpl ? (s.template_mode || 'item') : 'none',
     template_id: s.template_id || (data.templates.length === 1 ? data.templates[0].id : ''), remove_speech: !!s.remove_speech,
     title_mode: s.title_mode || 'ai', privacy: s.privacy || 'scheduled', per_day: s.per_day || 1,
     publish_slots: s.publish_slots?.length ? s.publish_slots : ['20:00'],
@@ -87,13 +88,17 @@ function PublishDialog({ data, ids, onClose, onDone }) {
   const [remember, setRemember] = useState(true);
   const [res, setRes] = useState(null);
   const set = (k, v) => setO({ ...o, [k]: v });
-  const blocker = !o.channel_id ? '请选择发布频道' : o.use_template && !o.template_id ? '请选择模板，或关闭“使用模板”'
+  const picked = data.items.filter((x) => ids.includes(x.id));
+  const noTpl = o.template_mode === 'item' ? picked.filter((x) => !x.template_name) : [];
+  const blocker = !o.channel_id ? '请选择发布频道' : o.template_mode === 'fixed' && !o.template_id ? '请选择要统一使用的模板'
+    : noTpl.length ? `${noTpl.length} 个视频没有模板，也没有默认模板` 
     : o.privacy === 'scheduled' && (!o.publish_slots.length || o.publish_slots.some((x) => !HHMM.test(x))) ? '发布时间格式应为 HH:MM' : '';
   const submit = async () => {
-    const body = { ids, ...o, channel_id: +o.channel_id, template_id: o.use_template ? +o.template_id : null, per_day: +o.per_day || 1 };
+    const body = { ids, ...o, channel_id: +o.channel_id, use_template: o.template_mode !== 'none',
+      template_id: o.template_id ? +o.template_id : null, per_day: +o.per_day || 1 };
     const r = await post('/uploads/publish', body);
     if (remember) {
-      const { ids: _ids, ...defaults } = body;
+      const { ids: _ids, template_id: _t, ...defaults } = body;   // the default template is set separately
       await put('/uploads/settings', defaults).catch(() => {});
     }
     setRes(r); onDone();
@@ -112,10 +117,18 @@ function PublishDialog({ data, ids, onClose, onDone }) {
         <${Field} label="标题" hint=${o.title_mode === 'ai' && !data.ai_ready ? 'AI 未配置：会用本地标题模板（带内容标签和编号）' : ''}><select value=${o.title_mode} onChange=${(e) => set('title_mode', e.target.value)}>
           <option value="ai">AI 生成（和直播视频一样）</option><option value="filename">使用文件名</option></select><//>
       </div>
-      <div class="row" style="gap:18px;flex-wrap:wrap;margin:6px 0 12px">
-        <${Switch} checked=${o.use_template} disabled=${!hasTpl} onChange=${(x) => set('use_template', x)} label=${hasTpl ? '套用模板' : '套用模板（还没有模板）'} />
-        ${o.use_template && html`<select value=${o.template_id} onChange=${(e) => set('template_id', e.target.value)} style="max-width:260px">
-          <option value="">— 选择模板 —</option>${data.templates.map((t) => html`<option value=${t.id}>${t.name}${t.width ? `（${t.width}×${t.height}）` : ''}</option>`)}</select>`}
+      <${Field} label="模板">
+        <div style="display:grid;gap:6px">
+          <label class="row" style="gap:6px"><input type="radio" name="tm" disabled=${!hasTpl} checked=${o.template_mode === 'item'} onChange=${() => set('template_mode', 'item')} />
+            按素材设置：单独做过模板的视频用自己的模板，其余用默认模板${data.default_template ? `「${data.default_template.name}」` : '（还没有设置默认模板）'}</label>
+          <label class="row" style="gap:6px"><input type="radio" name="tm" disabled=${!hasTpl} checked=${o.template_mode === 'fixed'} onChange=${() => set('template_mode', 'fixed')} />
+            全部用同一个模板
+            ${o.template_mode === 'fixed' && html`<select value=${o.template_id} onChange=${(e) => set('template_id', e.target.value)} style="max-width:240px">
+              <option value="">— 选择模板 —</option>${data.templates.map((t) => html`<option value=${t.id}>${t.name}${t.width ? `（${t.width}×${t.height}）` : ''}</option>`)}</select>`}</label>
+          <label class="row" style="gap:6px"><input type="radio" name="tm" checked=${o.template_mode === 'none'} onChange=${() => set('template_mode', 'none')} />不用模板（按原画面发布）</label>
+        </div>
+        ${o.template_mode === 'item' && picked.length > 0 && html`<div class="small muted" style="margin-top:6px">${picked.slice(0, 6).map((x) => html`<div>· ${x.filename.slice(0, 40)} → ${x.template_name ? `${x.template_name}${x.template_source === 'default' ? '（默认）' : ''}` : html`<span class="err-text">没有模板</span>`}</div>`)}${picked.length > 6 ? html`<div>…共 ${picked.length} 个</div>` : ''}</div>`}<//>
+      <div class="row" style="gap:18px;flex-wrap:wrap;margin:0 0 12px">
         <${Switch} checked=${o.remove_speech} onChange=${(x) => set('remove_speech', x)} label="去人声剪辑（剪掉讲话的部分）" />
       </div>
       <${Field} label="发布方式">
@@ -146,7 +159,8 @@ function TemplateFor({ item, templates, onClose }) {
     ${templates.length > 0 && html`<div class="row" style="gap:8px;align-items:center">或在现有模板里调整：
       <select value=${tid} onChange=${(e) => setTid(e.target.value)} style="max-width:240px">
         ${templates.map((t) => html`<option value=${t.id}>${t.name}${t.width ? `（${t.width}×${t.height}）` : ''}</option>`)}</select>
-      <${Btn} disabled=${!tid} onClick=${() => go(`templates/${tid}?upload=${item.id}`)}>打开<//></div>`}
+      <${Btn} disabled=${!tid} onClick=${async () => { try { await put(`/uploads/${item.id}/template`, { template_id: +tid }); } catch (e) { toastErr(e); return; } go(`templates/${tid}?upload=${item.id}`); }}>用它并打开<//></div>`}
+    <p class="small muted">新建或选中的模板会成为这个视频的模板；没单独设置模板的视频发布时用默认模板。</p>
   <//>`;
 }
 
@@ -167,6 +181,10 @@ function Library({ data, reload, setData }) {
     idle: data.items.filter((x) => x.state === 'idle').length, publishing: data.items.filter((x) => x.state === 'publishing').length,
     done: data.items.filter(isDone).length, problem: data.items.filter((x) => x.state === 'problem').length,
   };
+  const setTpl = async (x, tid) => {
+    try { setData(await put(`/uploads/${x.id}/template`, { template_id: tid ? +tid : null })); toast('已设置这个视频的模板', 'ok'); }
+    catch (e) { toastErr(e); }
+  };
   const cancel = async (x) => { if (!confirm(`取消发布「${x.filename}」？视频会留在素材库里。`)) return; setData(await post(`/uploads/${x.id}/cancel`)); toast('已取消发布', 'ok'); };
   const remove = async (list) => {
     if (!confirm(list.length === 1 ? `删除「${list[0].filename}」？视频文件会一起删除。` : `删除选中的 ${list.length} 个视频？视频文件会一起删除。`)) return;
@@ -184,16 +202,20 @@ function Library({ data, reload, setData }) {
       <${Btn} kind="primary" disabled=${!chosen.length} onClick=${() => setDialog(chosen.map((x) => x.id))}>发布所选${chosen.length ? `（${chosen.length}）` : ''}<//>
     </div>
     ${items.length === 0 ? html`<div class="empty">${data.items.length ? '没有符合条件的视频' : '素材库是空的，先在上面上传视频'}</div>` : html`<div class="table-wrap"><table class="table"><thead><tr>
-      <th></th><th></th><th>视频</th><th>状态</th><th>发布设置</th><th>标题 / 发布时间</th><th></th></tr></thead><tbody>
+      <th></th><th></th><th>视频</th><th>模板</th><th>状态</th><th>发布设置</th><th>标题 / 发布时间</th><th></th></tr></thead><tbody>
       ${items.map((x) => html`<tr key=${x.id}>
         <td><input type="checkbox" disabled=${!selectable(x)} checked=${sel.has(x.id) && selectable(x)} onChange=${() => toggle(x.id)} /></td>
         <td style="width:96px">${x.file_ok ? html`<img src=${`/api/v1/uploads/${x.id}/thumb.jpg`} loading="lazy" style="width:88px;height:50px;object-fit:cover;border-radius:6px;background:var(--panel-2)" />` : html`<div class="muted small">${x.file_deleted ? '已删除' : '—'}</div>`}</td>
         <td style="max-width:260px"><div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title=${x.filename}>${x.filename}</div>
           <div class="small muted">${x.duration_s != null ? fmtDur(x.duration_s * 1e6) : '—'}${x.width ? ` · ${x.width}×${x.height}` : ''}${x.size ? ` · ${fmtBytes(x.size)}` : ''} · ${fmtAgo(x.created_at)}</div></td>
+        <td class="small" style="min-width:150px">${x.state === 'idle' && data.templates.length ? html`<select value=${x.template_id || ''} onChange=${(e) => setTpl(x, e.target.value)} style="max-width:180px">
+            <option value="">${data.default_template ? `默认：${data.default_template.name}` : '默认（未设置）'}</option>
+            ${data.templates.map((t) => html`<option value=${t.id}>${t.name}</option>`)}</select>`
+          : x.template_name ? html`${x.template_name}${x.template_source === 'default' ? html` <span class="muted">（默认）</span>` : ''}` : html`<span class="muted">—</span>`}</td>
         <td>${(() => { const [c, l] = ITEM_STATE[x.state] || ['', x.state]; return html`<span class=${'badge ' + c}>${l}</span>`; })()}
           ${x.job && html`<div class="small"><a href=${'#/jobs/' + x.job.id}>任务 #${x.job.id}</a> · <${Badge} s=${jobState(x.job)} /></div>`}
           ${x.job?.error_message && x.state === 'problem' && html`<div class="small err-text" title=${x.job.error_message}>${x.job.error_message.slice(0, 60)}</div>`}</td>
-        <td class="small">${x.publish ? html`${x.publish.use_template ? '模板' : '原画面'}${x.publish.remove_speech ? ' · 去人声' : ''}<br />${PRIVACY[x.publish.privacy] || ''}${x.publish.privacy === 'scheduled' ? `（每天 ${x.publish.per_day} 个 · ${(x.publish.publish_slots || []).join('、')}）` : ''}` : html`<span class="muted">—</span>`}</td>
+        <td class="small">${x.publish ? html`${x.publish.use_template ? (x.publish.template_mode === 'item' ? '按素材模板' : '统一模板') : '原画面'}${x.publish.remove_speech ? ' · 去人声' : ''}<br />${PRIVACY[x.publish.privacy] || ''}${x.publish.privacy === 'scheduled' ? `（每天 ${x.publish.per_day} 个 · ${(x.publish.publish_slots || []).join('、')}）` : ''}` : html`<span class="muted">—</span>`}</td>
         <td class="small" style="max-width:240px">${x.job?.title || '—'}${x.job?.publish_at ? html`<div class="muted">${fmtTime(x.job.publish_at)}</div>` : ''}</td>
         <td style="white-space:nowrap">
           ${x.state === 'idle' && html`<${Btn} sm kind="primary" onClick=${() => setDialog([x.id])}>发布<//>`}
@@ -217,10 +239,15 @@ function SettingsCard({ data, onSaved }) {
     const r = await put('/uploads/settings', {
       content_tags_ja: v.content_tags_ja, content_tags_en: v.content_tags_en, description: v.description,
       min_total_seconds: +v.min_total_seconds || 30, delete_after_publish: !!v.delete_after_publish,
+      template_id: v.template_id ? +v.template_id : null,
     });
     setDirty(false); onSaved(r); toast('已保存', 'ok');
   };
   return html`<div class="card"><h2>素材库设置 ${dirty && html`<span class="badge b-warn">未保存</span>`}</h2>
+    <${Field} label="默认模板" hint=${data.templates.length ? '没有单独设置模板的视频，发布时用这个模板（也可以在“模板编辑器”列表里设置）' : '还没有模板：在素材库点“做模板”新建一个'}>
+      <select value=${v.template_id || ''} onChange=${(e) => set('template_id', e.target.value)} style="max-width:320px">
+        <option value="">— 不设置 —</option>
+        ${data.templates.map((x) => html`<option value=${x.id}>${x.name}${x.width ? `（${x.width}×${x.height}）` : ''}</option>`)}</select><//>
     <div class="fields-2">
       <${Field} label="内容标签（日文，AI 标题用）"><${TagInput} value=${v.content_tags_ja} onChange=${(x) => set('content_tags_ja', x)} /><//>
       <${Field} label="内容标签（英文）"><${TagInput} value=${v.content_tags_en} onChange=${(x) => set('content_tags_en', x)} /><//>

@@ -57,6 +57,7 @@ class SourceIn(BaseModel):
     use_account: bool = True
     vad_threshold: float = Field(0.5, ge=0.05, le=0.95)
     qc_speech_ratio: float = Field(0.02, ge=0.0, le=0.5)
+    remove_speech: bool = True
 
     @field_validator("adapter")
     @classmethod
@@ -145,6 +146,7 @@ def create_source(body: SourceIn, db: Session = Depends(get_db), u: User = Depen
                    channel_id=body.channel_id, check_interval_s=body.check_interval_s,
                    use_account=body.use_account,
                    vad_threshold=body.vad_threshold, qc_speech_ratio=body.qc_speech_ratio,
+                   remove_speech=body.remove_speech,
                    enabled=False, state="OFFLINE")
     db.add(s)
     try:

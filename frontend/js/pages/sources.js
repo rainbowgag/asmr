@@ -22,6 +22,8 @@ function SourceForm({ value, onChange, templates, channels }) {
     <${Field} label="界面标签" hint="仅用于分类显示"><${TagInput} value=${v.tags} onChange=${(x) => set('tags', x)} /><//>
     <div class="fields-3">
       <${Field} label="监测间隔（秒）"><input type="number" min="30" value=${v.check_interval_s} onInput=${(e) => set('check_interval_s', +e.target.value)} /><//>
+      <${Field} label="去人声" hint=${v.remove_speech === false ? '关闭：成片保留讲话，按整段素材选取，不做讲话抽检' : '开启：只用没人讲话的片段，成片抽检残余讲话'}>
+        <${Switch} checked=${v.remove_speech !== false} onChange=${(x) => set('remove_speech', x)} label=${v.remove_speech === false ? '保留讲话' : '剪掉讲话的部分'} /><//>
       <${Field} label="讲话阈值" hint="耳语较多可适当调低；需用样片校准"><input type="number" step="0.05" min="0.05" max="0.95" value=${v.vad_threshold} onInput=${(e) => set('vad_threshold', +e.target.value)} /><//>
       <${Field} label="成片残余讲话上限" hint="抽检超过此比例则重新选段"><input type="number" step="0.005" min="0" max="0.5" value=${v.qc_speech_ratio} onInput=${(e) => set('qc_speech_ratio', +e.target.value)} /><//>
     </div>
@@ -39,7 +41,7 @@ function SourceForm({ value, onChange, templates, channels }) {
 
 const EMPTY = { url: '', room_id: '', display_name: '', note: '', tags: [], content_tags_ja: [], content_tags_en: [],
   description: '', adapter: 'douyin_web', adapter_config: {}, template_id: null, channel_id: null, check_interval_s: 60,
-  vad_threshold: 0.5, qc_speech_ratio: 0.02, use_account: true };
+  vad_threshold: 0.5, qc_speech_ratio: 0.02, use_account: true, remove_speech: true };
 
 function AddSource({ onClose, onSaved, templates, channels }) {
   const [v, setV] = useState({ ...EMPTY });

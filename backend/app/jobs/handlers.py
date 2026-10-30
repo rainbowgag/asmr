@@ -398,7 +398,8 @@ def handle_qc(job_id: int, hb) -> S.Outcome:
         if canvas.get("width") and canvas.get("height"):   # portrait templates render 1080x1920
             enc.width, enc.height = int(canvas["width"]), int(canvas["height"])
         # an upload published as it is never had its talking checked or removed
-        check_speech = job.kind != "upload" or bool((snap.get("upload") or {}).get("remove_speech"))
+        check_speech = (bool((snap.get("upload") or {}).get("remove_speech")) if job.kind == "upload"
+                        else src.remove_speech is not False)
     final = Path(final_info.get("path", ""))
     if not final.exists() or sha256_file(final) != final_info.get("sha256"):
         return S.Outcome(next_stage=S.RENDERING, note="成片缺失或校验不符，重新合成")

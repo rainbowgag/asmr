@@ -65,17 +65,36 @@ def effective_channel(db: Session) -> Channel | None:
     return usable[0] if len(usable) == 1 else None
 
 
+def usable_template(db: Session, tid: int | None) -> Template | None:
+    t = db.get(Template, tid) if tid else None
+    return t if t is not None and not t.archived and t.current_version_id else None
+
+
+def default_template(db: Session) -> Template | None:
+    """The library's default template (uploads.template_id)."""
+    return usable_template(db, settings_store.get(db, "uploads").get("template_id"))
+
+
+def item_template(db: Session, sess: RecordingSession) -> tuple[Template | None, str]:
+    """Template a library video is published with in "per video" mode:
+    its own one, else the library default.  -> (template, "item" | "default" | "")"""
+    own = usable_template(db, sess.upload_template_id)
+    if own is not None:
+        return own, "item"
+    d = default_template(db)
+    return (d, "default") if d is not None else (None, "")
+
+
 def check_target(db: Session, use_template: bool, template_id: int | None,
                  channel_id: int | None = None) -> tuple[Channel, int | None]:
-    """Channel and template version an upload would be published with."""
-    cfg = settings_store.get(db, "uploads")
+    """Channel and (fixed) template version an upload would be published with."""
     ch = db.get(Channel, channel_id) if channel_id else effective_channel(db)
     if ch is None or not ch.enabled:
         raise UploadError("请先选择发布频道（频道需已授权并启用）")
     if not use_template:
         return ch, None
-    tpl = db.get(Template, template_id or cfg.get("template_id") or 0)
-    if tpl is None or tpl.archived or not tpl.current_version_id:
+    tpl = usable_template(db, template_id) or (default_template(db) if not template_id else None)
+    if tpl is None:
         raise UploadError("选择了“使用模板”，但没有可用的模板；请先选择模板或关闭“使用模板”")
     return ch, tpl.current_version_id
 
@@ -118,16 +137,28 @@ def live_job(jobs: list[Job]) -> Job | None:
 def publish_item(db: Session, sess: RecordingSession, opts: dict) -> Job:
     """Queue one library item for publishing with the batch options.
 
-    opts: channel_id, use_template, template_id, remove_speech, title_mode
-    ("ai" | "filename"), privacy ("scheduled" | "public" | "private"),
+    opts: channel_id, template_mode ("item": the video's own template, else the
+    library default | "fixed": template_id for every video | "none": original
+    frame; older callers pass use_template / template_id instead), remove_speech,
+    title_mode ("ai" | "filename"), privacy ("scheduled" | "public" | "private"),
     per_day, publish_slots.  The whole file is reserved for the job."""
     if live_job(item_jobs(db, [sess.id]).get(sess.id, [])) is not None:
         raise UploadError("这个视频已经在发布队列里或已发布")
     mf = db.scalar(select(MediaFile).where(MediaFile.session_id == sess.id).order_by(MediaFile.seq).limit(1))
     if mf is None or mf.status in ("deleted", "bad"):
         raise UploadError("视频文件不存在或无法读取")
-    use_template, remove_speech = bool(opts.get("use_template")), bool(opts.get("remove_speech"))
-    ch, tv_id = check_target(db, use_template, opts.get("template_id"), opts.get("channel_id"))
+    remove_speech = bool(opts.get("remove_speech"))
+    mode = opts.get("template_mode") or ("fixed" if opts.get("use_template") else "none")
+    if mode == "item":
+        tpl, _ = item_template(db, sess)
+        if tpl is None:
+            raise UploadError("这个视频没有单独设置模板，也还没有默认模板；请先“做模板”或设置默认模板，"
+                              "或选择“不用模板”")
+        ch, _ = check_target(db, False, None, opts.get("channel_id"))
+        tv_id = tpl.current_version_id
+    else:
+        ch, tv_id = check_target(db, mode == "fixed", opts.get("template_id"), opts.get("channel_id"))
+    use_template = tv_id is not None
     if tv_id and mf.width and mf.height:
         # refuse now rather than fail at render time with a template made for another frame shape
         try:
@@ -145,7 +176,8 @@ def publish_item(db: Session, sess: RecordingSession, opts: dict) -> Job:
     snap["source"] = {"content_tags_ja": src.content_tags_ja, "content_tags_en": src.content_tags_en}
     snap["upload"] = {"session_id": sess.id, "filename": sess.title, "title": title.strip()[:100],
                       "title_mode": opts.get("title_mode") or cfg.get("title_mode", "ai"),
-                      "use_template": use_template, "remove_speech": remove_speech, "privacy": privacy,
+                      "use_template": use_template, "template_mode": mode, "remove_speech": remove_speech,
+                      "privacy": privacy,
                       "per_day": max(1, min(20, int(opts.get("per_day") or cfg.get("per_day", 1)))),
                       "publish_slots": list(opts.get("publish_slots") or cfg.get("publish_slots") or ["20:00"]),
                       "min_piece_seconds": cfg.get("min_piece_seconds", 3),

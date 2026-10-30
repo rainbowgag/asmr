@@ -474,3 +474,19 @@ def test_shortfall_makes_shorter_video(world):
         for r in db.scalars(select(RangeReservation).where(RangeReservation.job_id == jid)):
             r.state = "released"
         settings_store.put(db, "pipeline", {"shortfall_policy": "wait", "short_min_seconds": 1800})
+
+
+def test_source_can_keep_speech(world):
+    """With the source's speech-removal switch off, talking stays in the usable material."""
+    from app.core import intervals as iv
+    from app.db import session_scope
+    from app.jobs import material
+    from app.models import LiveSource, RecordingSession
+    with session_scope() as db:
+        sess = db.get(RecordingSession, world["session"])
+        cut = iv.total(material.session_material(db, sess, int(0.7 * US), include_reserved=True).usable)
+        db.get(LiveSource, world["source"]).remove_speech = False
+        db.flush()
+        kept = iv.total(material.session_material(db, sess, int(0.7 * US), include_reserved=True).usable)
+        db.get(LiveSource, world["source"]).remove_speech = True
+    assert kept > cut + 7 * US          # the two ~4 s speech spans (plus padding) are back

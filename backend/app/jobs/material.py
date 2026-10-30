@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from ..core import intervals as iv
 from ..core.selection import Candidate, SelectionResult
-from ..models import Exclusion, MediaFile, RangeReservation, RecordingSession, SpeechInterval
+from ..models import Exclusion, LiveSource, MediaFile, RangeReservation, RecordingSession, SpeechInterval
 
 US = 1_000_000
 
@@ -49,9 +49,13 @@ def session_material(db: Session, sess: RecordingSession, pad_us: int, *, includ
                      extra_remove: list[tuple[int, int]] | None = None) -> SessionMaterial:
     files = list(db.scalars(select(MediaFile).where(MediaFile.session_id == sess.id,
                                                     MediaFile.status != "deleted")))
-    speech = [(s.start_us, s.end_us) for s in db.scalars(
-        select(SpeechInterval).where(SpeechInterval.session_id == sess.id))]
-    speech = iv.pad(speech, pad_us, pad_us)
+    src = db.get(LiveSource, sess.source_id)
+    if src is not None and src.remove_speech is False:
+        speech = []            # the source keeps talking: only damaged / excluded / reserved spans are cut
+    else:
+        speech = [(s.start_us, s.end_us) for s in db.scalars(
+            select(SpeechInterval).where(SpeechInterval.session_id == sess.id))]
+        speech = iv.pad(speech, pad_us, pad_us)
     excl = [(e.start_us, e.end_us) for e in db.scalars(select(Exclusion).where(Exclusion.session_id == sess.id))]
     resv = [] if include_reserved else [(r.start_us, r.end_us) for r in db.scalars(
         select(RangeReservation).where(RangeReservation.session_id == sess.id,

@@ -20,6 +20,7 @@ def source(s: LiveSource) -> dict:
         "check_interval_s": s.check_interval_s, "last_check_at": iso(s.last_check_at),
         "next_check_at": iso(s.next_check_at), "last_live_at": iso(s.last_live_at), "last_error": s.last_error,
         "live_info": s.live_info or {}, "vad_threshold": s.vad_threshold, "qc_speech_ratio": s.qc_speech_ratio,
+        "remove_speech": s.remove_speech is not False,
         "created_at": iso(s.created_at),
     }
 

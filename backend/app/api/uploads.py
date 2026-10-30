@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 
 from .. import settings_store
 from ..config import get_settings
+from ..core.geometry import LayoutError, resolve_layout
 from ..db import get_db
 from ..jobs import states as S
 from ..jobs import uploads as U
@@ -65,6 +66,7 @@ def _library(db: Session) -> list[dict]:
         mf, jl = media.get(s.id), jobs.get(s.id, [])
         j = U.live_job(jl)
         up = ((j.config_snapshot or {}).get("upload") or {}) if j else {}
+        tpl, tsrc = U.item_template(db, s)
         items.append({
             "id": s.id, "filename": s.title, "created_at": ser.iso(s.started_at),
             "duration_s": round((mf.duration_us or 0) / US, 1) if mf else None,
@@ -72,7 +74,9 @@ def _library(db: Session) -> list[dict]:
             "size": mf.size if mf else None, "file_ok": bool(mf and mf.status == "ok"),
             "file_deleted": bool(mf is None or mf.status == "deleted"),
             "state": _item_state(mf, j), "job": ser.job(j) if j else None,
-            "publish": {k: up.get(k) for k in ("use_template", "remove_speech", "privacy", "per_day",
+            "template_id": s.upload_template_id if tsrc == "item" else None,
+            "template_name": tpl.name if tpl else None, "template_source": tsrc,
+            "publish": {k: up.get(k) for k in ("use_template", "template_mode", "remove_speech", "privacy", "per_day",
                                                  "publish_slots")} if j else None,
             "attempts": len(jl)})
     return items
@@ -84,7 +88,9 @@ def _overview(db: Session) -> dict:
                  "publish_mode": c.publish_mode}
                 for c in db.scalars(select(Channel).order_by(Channel.id))]
     ch = U.effective_channel(db)
+    dt = U.default_template(db)
     return {"settings": cfg, "channels": channels, "templates": _templates(db), "items": _library(db),
+            "default_template": {"id": dt.id, "name": dt.name} if dt else None,
             "effective_channel_id": ch.id if ch is not None and ch.enabled else None,
             "channel_auto": bool(ch is not None and not cfg.get("channel_id")),
             "channel_mode": ch.publish_mode if ch is not None else None,
@@ -108,6 +114,8 @@ def put_settings(value: dict, db: Session = Depends(get_db), u: User = Depends(c
         raise APIError(422, "invalid", "频道不存在")
     if value.get("template_id") is not None and db.get(Template, int(value["template_id"])) is None:
         raise APIError(422, "invalid", "模板不存在")
+    if "template_mode" in value and value["template_mode"] not in ("item", "fixed", "none"):
+        raise APIError(422, "invalid", "模板方式只能是 item / fixed / none")
     if "privacy" in value and value["privacy"] not in U.PRIVACY:
         raise APIError(422, "invalid", "发布方式只能是 scheduled / public / private")
     if "title_mode" in value and value["title_mode"] not in ("ai", "filename"):
@@ -168,6 +176,7 @@ async def upload_video(file: UploadFile = File(...), db: Session = Depends(get_d
 class PublishIn(BaseModel):
     ids: list[int] = Field(min_length=1, max_length=500)
     channel_id: int | None = None
+    template_mode: str | None = Field(None, pattern="^(item|fixed|none)$")   # see jobs.uploads.publish_item
     use_template: bool = False
     template_id: int | None = None
     remove_speech: bool = False
@@ -182,11 +191,12 @@ def publish(body: PublishIn, db: Session = Depends(get_db), u: User = Depends(cu
     """Publish the selected library videos: one job each, with these batch options."""
     if not body.publish_slots or any(not _HHMM.fullmatch(x) for x in body.publish_slots):
         raise APIError(422, "invalid", "发布时间格式应为 HH:MM，至少填一个")
+    mode = body.template_mode or ("fixed" if body.use_template else "none")
     try:
-        U.check_target(db, body.use_template, body.template_id, body.channel_id)
+        U.check_target(db, mode == "fixed", body.template_id, body.channel_id)
     except U.UploadError as e:
         raise APIError(422, "not_ready", str(e))
-    opts = body.model_dump(exclude={"ids"})
+    opts = {**body.model_dump(exclude={"ids"}), "template_mode": mode}
     opts["publish_slots"] = sorted(set(body.publish_slots))
     results = []
     for sid in body.ids:
@@ -203,6 +213,32 @@ def publish(body: PublishIn, db: Session = Depends(get_db), u: User = Depends(cu
     audit(db, u, "upload", ",".join(str(r["id"]) for r in results if r["ok"]), "publish", opts)
     db.commit()
     return {"results": results, "queued": sum(r["ok"] for r in results), **_overview(db)}
+
+
+class ItemTemplateIn(BaseModel):
+    template_id: int | None = None      # None: use the library default
+
+
+@router.put("/{sid}/template")
+def set_item_template(sid: int, body: ItemTemplateIn, db: Session = Depends(get_db), u: User = Depends(current_user)):
+    """Choose the template one library video is published with (per-video mode)."""
+    sess = db.get(RecordingSession, sid)
+    if sess is None or not sess.is_upload or sess.status == "deleted":
+        raise APIError(404, "not_found", "视频不存在")
+    if body.template_id is not None:
+        tpl = U.usable_template(db, body.template_id)
+        if tpl is None:
+            raise APIError(422, "invalid", "模板不存在")
+        mf = db.scalar(select(MediaFile).where(MediaFile.session_id == sid, MediaFile.status == "ok").limit(1))
+        if mf is not None and mf.width and mf.height:
+            try:
+                resolve_layout(db.get(TemplateVersion, tpl.current_version_id).spec, mf.width, mf.height)
+            except LayoutError as e:
+                raise APIError(422, "layout", f"{e}：可以点“做模板”按这个视频新建或调整")
+    sess.upload_template_id = body.template_id
+    audit(db, u, "upload", sid, "set_template", {"template_id": body.template_id})
+    db.commit()
+    return _overview(db)
 
 
 @router.post("/{sid}/cancel")

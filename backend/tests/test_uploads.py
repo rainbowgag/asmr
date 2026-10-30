@@ -240,6 +240,7 @@ def test_upload_api(up_world, client, tmp_path):
     r = client.post("/api/v1/templates", json={"name": "from upload", "upload_id": sid})
     assert r.status_code == 200, r.text
     spec = r.json()["spec"]
+    own_tid = r.json()["id"]
     assert (spec["canvas"]["width"], spec["canvas"]["height"]) == (1080, 1920)
     assert (spec["video"]["source_width"], spec["video"]["source_height"]) == (540, 960)
     # a template made for a landscape frame is refused before anything is queued
@@ -256,6 +257,23 @@ def test_upload_api(up_world, client, tmp_path):
     assert not bad["ok"] and "画面比例不同" in bad["error"], bad
     r = client.post(f"/api/v1/uploads/{sid}/cancel")
     assert r.status_code == 200 and next(i for i in r.json()["items"] if i["id"] == sid)["state"] == "idle"
+    # the template made from this video is now its own; a landscape one is refused for it
+    item = next(i for i in client.get("/api/v1/uploads").json()["items"] if i["id"] == sid)
+    assert item["template_id"] == own_tid and item["template_source"] == "item"
+    assert client.put(f"/api/v1/uploads/{sid}/template", json={"template_id": land["id"]}).status_code == 422
+    # "per video" publishing uses it; without an own template the library default is used
+    r = client.post("/api/v1/uploads/publish", json={**body, "channel_id": up_world["channel"], "template_mode": "item"})
+    jid = r.json()["results"][0]["job_id"]
+    with session_scope() as db:
+        from app.models import Template
+        assert db.get(Job, jid).template_version_id == db.get(Template, own_tid).current_version_id
+    client.post(f"/api/v1/uploads/{sid}/cancel")
+    r = client.put(f"/api/v1/uploads/{sid}/template", json={"template_id": None})
+    item = next(i for i in r.json()["items"] if i["id"] == sid)
+    assert item["template_source"] in ("default", "")
+    client.put("/api/v1/uploads/settings", json={"template_id": up_world["template"]})
+    item = next(i for i in client.get("/api/v1/uploads").json()["items"] if i["id"] == sid)
+    assert item["template_source"] == "default" and item["template_name"] == "横屏"
     with session_scope() as db:
         assert db.get(Job, res[sid]["job_id"]).hold == "CANCELED"
     # the hidden upload source never shows up as a live source

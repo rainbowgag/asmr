@@ -169,7 +169,8 @@ DEFAULTS: dict[str, Any] = {
     },
     "uploads": {                           # local video uploads (one upload = one YouTube video)
         "channel_id": None,
-        "template_id": None,               # used when an upload batch asks for a template
+        "template_id": None,               # the library's default template
+        "template_mode": "item",           # item: each video's own template, else the default | fixed | none
         "use_template": True,
         "remove_speech": False,            # cut out talking (Silero VAD) before publishing
         "title_mode": "ai",                # ai: like live videos | filename: the file name

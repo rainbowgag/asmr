@@ -19,7 +19,7 @@ from ..core.template_schema import TemplateSpec, default_template
 from ..db import get_db, utcnow
 from ..media.ffmpeg import FFmpegError, ffprobe, run_ffmpeg
 from ..media.render import EncodeParams, Part, build_part_args, render_preview_frame
-from ..models import Asset, LiveSource, MediaFile, Template, TemplateVersion, User
+from ..models import Asset, LiveSource, MediaFile, RecordingSession, Template, TemplateVersion, User
 from . import serializers as ser
 from .deps import APIError, audit, current_user
 from .files import ranged_file, safe_child
@@ -249,6 +249,11 @@ def create_template(body: TemplateIn, db: Session = Depends(get_db), u: User = D
     db.add(tv)
     db.flush()
     t.current_version_id = tv.id
+    if body.upload_id and base is not None:
+        # made for this library video: it is published with this template from now on
+        sess = db.get(RecordingSession, body.upload_id)
+        if sess is not None and sess.is_upload:
+            sess.upload_template_id = t.id
     audit(db, u, "template", t.id, "create", {"name": body.name})
     db.commit()
     return ser.template(t, spec, 1)

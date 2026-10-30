@@ -3,6 +3,9 @@ import { videoStickerToCanvas, canvasToVideoSticker } from '../geometry.js';
 
 export function Templates() {
   const { data, reload } = useApi('/templates');
+  const st = useApi('/settings');
+  const defId = st.data?.settings?.uploads?.template_id;
+  const setDefault = async (tpl) => { await put('/uploads/settings', { template_id: tpl.id }); toast(`已把「${tpl.name}」设为本地上传默认模板`, 'ok'); st.reload(); };
   const [name, setName] = useState('');
   const [orient, setOrient] = useState('landscape');
   const create = async () => { const t = await post('/templates', { name: name || (orient === 'portrait' ? 'Shorts 竖屏模板' : '新模板'), orientation: orient }); go('templates/' + t.id); };
@@ -18,9 +21,10 @@ export function Templates() {
     <div class="card">${!data ? '加载中…' : data.items.length === 0 ? html`<div class="empty">还没有模板</div>` : html`
       <table class="table"><thead><tr><th>名称</th><th>当前版本</th><th>画布</th><th>贴纸</th><th>创建</th><th></th></tr></thead><tbody>
       ${data.items.map((t) => html`<tr class="click" onClick=${() => go('templates/' + t.id)}>
-        <td><b>${t.name}</b></td><td>v${t.current_version}</td><td>${t.spec?.canvas.width}×${t.spec?.canvas.height} <span class="badge plain">${t.spec?.canvas.height > t.spec?.canvas.width ? '竖屏 · Shorts' : '横屏 · 长视频'}</span></td>
+        <td><b>${t.name}</b>${defId === t.id && html` <span class="badge b-ok">本地上传默认</span>`}</td><td>v${t.current_version}</td><td>${t.spec?.canvas.width}×${t.spec?.canvas.height} <span class="badge plain">${t.spec?.canvas.height > t.spec?.canvas.width ? '竖屏 · Shorts' : '横屏 · 长视频'}</span></td>
         <td>${t.spec?.stickers.length ?? 0}</td><td class="muted small">${fmtTime(t.created_at)}</td>
-        <td onClick=${(e) => e.stopPropagation()}><${Btn} kind="danger" sm onClick=${() => remove(t)}>删除<//></td></tr>`)}
+        <td onClick=${(e) => e.stopPropagation()} style="white-space:nowrap">${defId !== t.id && html`<${Btn} sm onClick=${() => setDefault(t)}>设为本地上传默认<//>`}
+          <${Btn} kind="danger" sm onClick=${() => remove(t)}>删除<//></td></tr>`)}
       </tbody></table>`}</div>`;
 }
 

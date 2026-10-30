@@ -169,6 +169,8 @@ class LiveSource(Base):
     live_info: Mapped[dict] = mapped_column(JSON, default=dict)  # last resolver output (no secrets)
     vad_threshold: Mapped[float] = mapped_column(Float, default=0.5)
     qc_speech_ratio: Mapped[float] = mapped_column(Float, default=0.02)
+    # False: talking stays in -- material is picked without cutting speech and QC skips the speech check
+    remove_speech: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("true"))
     created_at: Mapped[datetime] = _ts(default=True)
     deleted_at: Mapped[datetime | None] = _ts()      # soft delete keeps job / title history
 
@@ -185,6 +187,8 @@ class RecordingSession(Base):
     run_count: Mapped[int] = mapped_column(Integer, default=0)
     is_upload: Mapped[bool] = mapped_column(Boolean, default=False)   # local file upload
     title: Mapped[str] = mapped_column(String(255), default="")
+    # local library: the template made / chosen for this video (None: the library default)
+    upload_template_id: Mapped[int | None] = mapped_column(ForeignKey("templates.id", ondelete="SET NULL"))
 
 
 class MediaFile(Base):
