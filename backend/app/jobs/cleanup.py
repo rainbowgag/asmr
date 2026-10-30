@@ -14,7 +14,7 @@ from ..config import get_settings
 from ..core import intervals as iv
 from ..db import session_scope, utcnow
 from ..models import Job, LoginAttempt, MediaFile, OAuthState, RangeReservation, RecordingSession, WebSession
-from . import material
+from . import material, uploads
 from . import states as S
 
 log = logging.getLogger("cleanup")
@@ -67,6 +67,26 @@ def run(dry_run: bool = False) -> dict:
                 if wd.exists() and not dry_run:
                     freed += _rm(wd)
 
+        # --- local video library: kept until deleted by hand, or once published
+        up_src = uploads.upload_source_id(db)
+        if settings_store.get(db, "uploads").get("delete_after_publish", True):
+            for sid, jobs in uploads.item_jobs(db).items():
+                j = uploads.live_job(jobs)
+                if j is None or j.stage not in S.TERMINAL_STAGES or j.hold is not None:
+                    continue
+                if (j.output or {}).get("source_deleted_at"):
+                    continue
+                if not dry_run:
+                    for f in db.scalars(select(MediaFile).where(MediaFile.session_id == sid,
+                                                                MediaFile.status != "deleted")):
+                        freed += _rm(Path(f.path)) + _rm(Path(f.path + ".jpg"))
+                        f.status, f.deleted_at = "deleted", now
+                        deleted_media += 1
+                    if j.work_dir:
+                        freed += _rm(Path(j.work_dir) / "final.mp4") + _rm(Path(j.work_dir) / "parts")
+                    j.output = {**(j.output or {}), "source_deleted_at": now.isoformat(),
+                                "final_deleted_at": now.isoformat()}
+
         # --- recordings
         jobs_by_id = {j.id: j for j in db.scalars(select(Job))}
         sessions = {s.id: s for s in db.scalars(select(RecordingSession))}
@@ -74,6 +94,9 @@ def run(dry_run: bool = False) -> dict:
         for f in db.scalars(select(MediaFile).where(MediaFile.status.in_(["ok", "bad"]))):
             if not f.closed_at:
                 continue
+            if up_src is not None and f.source_id == up_src:
+                continue       # library files: never removed by the retention rules
+
             age = now - f.closed_at
             if f.status == "bad":
                 if age > timedelta(days=1) and not dry_run:

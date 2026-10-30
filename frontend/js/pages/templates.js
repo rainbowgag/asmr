@@ -107,14 +107,16 @@ function OutroPanel({ spec, update, outros, onUpload }) {
       片尾最长 30 秒，尺寸不同会等比缩放并补黑边；背景音乐在片尾开始前结束。</div>`;
 }
 
-export function TemplateEditor({ id }) {
+export function TemplateEditor({ id, query = {} }) {
   const tpl = useApi(`/templates/${id}`);
   const assets = useApi('/assets');
   const sources = useApi('/sources');
+  const library = useApi('/uploads');
   const [spec, setSpec] = useState(null);
   const [sel, setSel] = useState('video');
   const [frame, setFrame] = useState(null);       // {url, w, h}
-  const [sourceId, setSourceId] = useState(null);
+  // preview material: 's:<live source id>' or 'u:<library video id>'
+  const [pick, setPick] = useState(query.upload ? `u:${query.upload}` : null);
   const [overlay, setOverlay] = useState(null);   // server render url
   const [overlayOpacity, setOverlayOpacity] = useState(0.5);
   const [clip, setClip] = useState(null);
@@ -125,19 +127,25 @@ export function TemplateEditor({ id }) {
   const width = useStageWidth(stageRef);
 
   useEffect(() => { if (tpl.data?.spec) { setSpec(clone(tpl.data.spec)); setDirty(false); } }, [tpl.data]);
-  useEffect(() => { if (sources.data && sourceId == null && sources.data.items.length) setSourceId(sources.data.items[0].id); }, [sources.data]);
+  const libItems = (library.data?.items || []).filter((x) => x.file_ok);
   useEffect(() => {
-    if (!sourceId) return;
+    if (pick != null || !sources.data || !library.data) return;
+    if (sources.data.items.length) setPick(`s:${sources.data.items[0].id}`);
+    else if (libItems.length) setPick(`u:${libItems[0].id}`);
+  }, [sources.data, library.data]);
+  const pickBody = () => (pick && pick.startsWith('u:') ? { upload_id: +pick.slice(2) } : { source_id: pick ? +pick.slice(2) : null });
+  useEffect(() => {
+    if (!pick) return;
     let url;
     (async () => {
       try {
-        const r = await api(`/sources/${sourceId}/latest-frame`, { raw: true });
+        const r = await api(pick.startsWith('u:') ? `/uploads/${pick.slice(2)}/frame` : `/sources/${pick.slice(2)}/latest-frame`, { raw: true });
         const b = await r.blob(); url = URL.createObjectURL(b);
         setFrame({ url, w: +r.headers.get('X-Source-Width'), h: +r.headers.get('X-Source-Height') });
       } catch (e) { setFrame(null); }
     })();
     return () => url && URL.revokeObjectURL(url);
-  }, [sourceId]);
+  }, [pick]);
   useEffect(() => {
     const f = (e) => { if (dirty) { e.preventDefault(); e.returnValue = ''; } };
     window.addEventListener('beforeunload', f); return () => window.removeEventListener('beforeunload', f);
@@ -246,12 +254,12 @@ export function TemplateEditor({ id }) {
   };
   const serverRender = async () => {
     setErr('');
-    try { const r = await post('/templates/preview-frame', { spec, source_id: sourceId, at_s: 10 }); setOverlay(r.url); }
+    try { const r = await post('/templates/preview-frame', { spec, ...pickBody(), at_s: 10 }); setOverlay(r.url); }
     catch (e) { setErr(e.message); }
   };
   const trialClip = async () => {
     setErr('');
-    try { const r = await post('/templates/preview-clip', { spec, source_id: sourceId, at_s: 10, seconds: 10 }); setClip(r.url); }
+    try { const r = await post('/templates/preview-clip', { spec, ...pickBody(), at_s: 10, seconds: 10 }); setClip(r.url); }
     catch (e) { setErr(e.message); }
   };
   const upload = async (e, kind) => {
@@ -295,14 +303,16 @@ export function TemplateEditor({ id }) {
         onChange=${async (e) => { await put(`/templates/${id}`, { name: e.target.value }); tpl.reload(); }} />
       <span class="badge plain">当前 v${tpl.data.current_version}</span>${dirty && html`<span class="badge b-warn">未保存</span>`}
       <span class="spacer"></span>
-      <select value=${sourceId ?? ''} onChange=${(e) => setSourceId(+e.target.value)} title="用于预览的直播源画面">
-        ${(sources.data?.items || []).map((x) => html`<option value=${x.id}>预览：${x.display_name || x.room_id}</option>`)}</select>
+      <select value=${pick ?? ''} onChange=${(e) => setPick(e.target.value)} title="用于预览和对齐的素材画面" style="max-width:260px">
+        ${!(sources.data?.items || []).length && !libItems.length && html`<option value="">没有素材</option>`}
+        ${(sources.data?.items || []).length > 0 && html`<optgroup label="直播源">${sources.data.items.map((x) => html`<option value=${'s:' + x.id}>预览：${x.display_name || x.room_id}</option>`)}</optgroup>`}
+        ${libItems.length > 0 && html`<optgroup label="本地素材库">${libItems.map((x) => html`<option value=${'u:' + x.id}>素材：${x.filename}</option>`)}</optgroup>`}</select>
       <${Btn} onClick=${serverRender}>服务器真实渲染<//><${Btn} onClick=${trialClip}>10 秒试渲染<//>
       <input placeholder="版本备注" value=${note} onInput=${(e) => setNote(e.target.value)} style="width:120px" />
       <${Btn} kind="primary" onClick=${save}>保存新版本<//>
     </div>
     ${err && html`<div class="notice err">${err}</div>`}
-    ${!frame && html`<div class="notice info">该直播源还没有可用录像，视频区域显示为占位图。可以在直播源页面上传一段本地录像来预览真实画面。</div>`}
+    ${!frame && html`<div class="notice info">还没有可用的预览画面，视频区域显示为占位图。可以先到 <a href="#/uploads">本地上传</a> 把视频传进素材库，再在右上角“预览”里选择它。</div>`}
     ${sizeMismatch && html`<div class="notice warn">预览画面尺寸为 ${frame.w}×${frame.h}，模板记录的是 ${v.source_width}×${v.source_height}。
       <${Btn} sm onClick=${adoptFrameSize}>按此画面调整<//></div>`}
     <div class="editor">

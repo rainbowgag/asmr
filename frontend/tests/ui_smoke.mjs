@@ -160,9 +160,14 @@ const routes = {
     material: null, publication: { status: 'uploading', video_id: null, confirmed_offset: 100, file_size: 1000, thumbnail_set: false, privacy: null, publish_at: null, published_at: null, remote_status: {}, url: null },
     has_video: true, has_thumbnail: true, config_snapshot: {} },
   '/uploads': { settings: { channel_id: 1, template_id: 1, use_template: true, remove_speech: false, title_mode: 'ai', content_tags_ja: ['耳かき'],
-      content_tags_en: [], description: '', per_day: 2, publish_slots: ['12:00', '20:00'], min_piece_seconds: 3, min_total_seconds: 30 },
-    channels: [{ id: 1, title: 'ch', enabled: true, auth_status: 'ok' }], templates: [{ id: 1, name: 'T', width: 1920, height: 1080 }],
-    items: [{ ...job, kind: 'upload', filename: '夜.mp4', use_template: true, remove_speech: true }], effective_channel_id: 1, channel_auto: false, channel_mode: 'public', auto_publication: false, ai_ready: false },
+      content_tags_en: [], description: '', per_day: 2, publish_slots: ['12:00', '20:00'], privacy: 'scheduled', delete_after_publish: true,
+      min_piece_seconds: 3, min_total_seconds: 30 },
+    channels: [{ id: 1, title: 'ch', enabled: true, auth_status: 'ok', publish_mode: 'public' }], templates: [{ id: 1, name: 'T', width: 1920, height: 1080 }],
+    items: [
+      { id: 5, filename: '夜.mp4', created_at: now, duration_s: 600, width: 1080, height: 1920, size: 1e8, file_ok: true, file_deleted: false, state: 'idle', job: null, publish: null, attempts: 0 },
+      { id: 6, filename: '朝.mp4', created_at: now, duration_s: 60, width: 1920, height: 1080, size: 1e7, file_ok: true, file_deleted: false, state: 'publishing',
+        job: { ...job, kind: 'upload' }, publish: { use_template: true, remove_speech: true, privacy: 'scheduled', per_day: 1, publish_slots: ['20:00'] }, attempts: 1 }],
+    effective_channel_id: 1, channel_auto: false, channel_mode: 'public', auto_publication: false, ai_ready: false },
   '/system/update': { current: '2.3.0', latest: { ok: true, version: '2.4.0', date: '2026-11-01', notes: '新功能', mirror: 'https://m.example' },
     update_available: true, requested: false, status: { state: 'done', from: '2.2', to: '2.3.0', at: now, message: 'ok' }, log: ['line'],
     updater_ok: true, mirrors: ['https://m.example', 'https://b.example'] },
@@ -183,7 +188,7 @@ await import('../js/app.js');
 await tick(100);
 const pages = ['dashboard', 'sources', 'sources/1', 'templates', 'templates/1', 'jobs/7', 'ai', 'channels?oauth=ok', 'alerts',
   'system/production', 'system/storage', 'system/mail', 'system/diagnostics', 'system/audit', 'system/account', 'uploads', 'system/update'];
-const expect = { uploads: '保持私享', 'system/update': '一键更新到 v2.4.0', dashboard: 'YouTube Shorts', sources: '添加直播源', 'sources/1': '录制连接', templates: '新建模板', 'templates/1': '贴纸库',
+const expect = { uploads: '本地素材库', 'system/update': '一键更新到 v2.4.0', dashboard: 'YouTube Shorts', sources: '添加直播源', 'sources/1': '录制连接', templates: '新建模板', 'templates/1': '贴纸库',
   'jobs/7': '选段清单', ai: '标题规则', 'channels?oauth=ok': '应用隐私权政策链接', alerts: '异常中心', 'system/production': '语音检测', 'system/storage': '磁盘保护',
   'system/mail': 'SMTP 设置', 'system/diagnostics': '基准', 'system/audit': '操作记录', 'system/account': '修改管理员密码' };
 let failed = 0;

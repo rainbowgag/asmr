@@ -836,8 +836,9 @@ def handle_uploading(job_id: int, hb) -> S.Outcome:
             # they are made (WAITING_MATERIAL) and go out as soon as they are ready.
             if kind == "short":
                 cap = int(settings_store.get(db, "shorts").get("per_day", 2))
-            else:
-                cap = int(settings_store.get(db, "uploads").get("per_day", 1))
+            else:   # the batch's own "per day" (older jobs: the upload page default)
+                cap = int((_snapshot(job).get("upload") or {}).get("per_day")
+                          or settings_store.get(db, "uploads").get("per_day", 1))
             tz = ZoneInfo(ch.timezone or "Asia/Shanghai")
             now_l = datetime.now(tz)
             day0 = now_l.replace(hour=0, minute=0, second=0, microsecond=0)
@@ -957,11 +958,13 @@ def handle_processing(job_id: int, hb) -> S.Outcome:
             if mode == "public":
                 mode = "scheduled"     # Shorts go out at their own time slots, not right after upload
         elif kind == "upload":
-            up = settings_store.get(db, "uploads")
+            up = {**settings_store.get(db, "uploads"), **(_snapshot(job).get("upload") or {})}
             slots = up.get("publish_slots") or ["20:00"]
             limit = max(1, int(up.get("per_day", 1)))
-            if mode == "public":
-                mode = "scheduled"     # uploads go out at the times set on the upload page
+            if up.get("privacy") in ("scheduled", "public", "private"):
+                mode = up["privacy"]   # chosen when the batch was published
+            elif mode == "public":
+                mode = "scheduled"     # older jobs: uploads go out at the upload page's times
         else:
             limit = 1000               # long videos are limited when made, never held back here
         ch_name = ch.title

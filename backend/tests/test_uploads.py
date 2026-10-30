@@ -7,7 +7,7 @@ import pytest
 from sqlalchemy import select
 
 from .media_fixtures import make_broadcast
-from .test_pipeline import FakeYT, _drain, _fake_chat, _fake_image
+from .test_pipeline import FakeYT, _drain, _fake_chat
 
 US = 1_000_000
 PW = "Str0ng!Passw0rd"
@@ -108,8 +108,18 @@ def test_upload_as_is_keeps_frame_and_speech(up_world, monkeypatch):
         assert job.stage == S.SCHEDULED, (job.stage, job.hold, job.error_message)
         assert job.title == "私の動画"
         pub = db.scalars(select(Publication).where(Publication.job_id == jid)).one()
-        # "public" channels publish uploads at the upload page's time slots
+        # the batch's "scheduled" mode publishes at its own time slots
         assert pub.publish_at.astimezone(ZoneInfo("Asia/Shanghai")).strftime("%H:%M") in ("09:00", "21:00")
+        # once published, the library file and the render are deleted automatically
+        job.stage = S.PUBLISHED
+        sid = job.config_snapshot["upload"]["session_id"]
+        final = Path(job.output["final"]["path"])
+    from app.jobs import cleanup
+    cleanup.run()
+    with session_scope() as db:
+        mf = db.scalars(select(MediaFile).where(MediaFile.session_id == sid)).one()
+        assert mf.status == "deleted" and not Path(mf.path).exists() and not final.exists()
+        assert db.get(Job, jid).output.get("source_deleted_at")
 
 
 def test_upload_with_template_removes_speech(up_world, monkeypatch):
@@ -186,41 +196,53 @@ def client(database):
     return c
 
 
-def test_upload_api(up_world, client):
-    from app import settings_store
-    from app.db import session_scope
+def test_upload_api(up_world, client, tmp_path):
+    """Upload into the library, publish a batch, cancel, delete."""
     r = client.put("/api/v1/uploads/settings", json={"publish_slots": ["25:00"]})
     assert r.status_code == 422
     r = client.put("/api/v1/uploads/settings", json={"bogus": 1})
     assert r.status_code == 422
     r = client.put("/api/v1/uploads/settings", json={"channel_id": None})     # clearing must work
     assert r.status_code == 200 and r.json()["settings"]["channel_id"] is None
-    data = Path(up_world["plain"]).read_bytes()
-    r = client.post("/api/v1/uploads", files={"file": ("a.mp4", data, "video/mp4")}, data={"use_template": "false"})
-    assert r.status_code == 422 and r.json()["code"] == "not_ready"          # no channel yet
-    r = client.put("/api/v1/uploads/settings", json={"channel_id": up_world["channel"], "title_mode": "filename"})
-    assert r.status_code == 200, r.text
-    r = client.post("/api/v1/uploads", files={"file": ("notes.txt", b"x", "text/plain")}, data={"use_template": "false"})
+    data = make_broadcast(tmp_path / "api.ts", 12, speech_at=[]).read_bytes()
+    r = client.post("/api/v1/uploads", files={"file": ("notes.txt", b"x", "text/plain")})
     assert r.status_code == 422 and r.json()["code"] == "bad_type"
-    r = client.post("/api/v1/uploads", files={"file": ("夜のタッピング.ts", data, "video/mp2t")},
-                    data={"use_template": "false", "remove_speech": "false"})
+    # uploading needs no channel: it only adds to the library
+    r = client.post("/api/v1/uploads", files={"file": ("夜のタッピング.ts", data, "video/mp2t")})
     assert r.status_code == 200, r.text
-    jid = r.json()["job_id"]
-    ov = client.get("/api/v1/uploads").json()
-    item = next(i for i in ov["items"] if i["id"] == jid)
-    assert item["filename"] == "夜のタッピング.ts" and item["kind"] == "upload"
+    sid = r.json()["id"]
+    from app.services import worker
+    while worker.media_tick():
+        pass
+    item = next(i for i in client.get("/api/v1/uploads").json()["items"] if i["id"] == sid)
+    assert item["state"] == "idle" and item["file_ok"] and item["job"] is None
+    th = client.get(f"/api/v1/uploads/{sid}/thumb.jpg")
+    assert th.status_code == 200 and th.headers["content-type"] == "image/jpeg"
+    assert client.get(f"/api/v1/uploads/{sid}/frame").headers["x-source-width"] == "540"
+    body = {"ids": [sid], "privacy": "private", "title_mode": "filename", "per_day": 3, "publish_slots": ["08:00"]}
+    r = client.post("/api/v1/uploads/publish", json={**body, "channel_id": 999999})
+    assert r.status_code == 422 and r.json()["code"] == "not_ready"
+    r = client.post("/api/v1/uploads/publish", json={**body, "channel_id": up_world["channel"], "ids": [sid, 999999]})
+    assert r.status_code == 200, r.text
+    res = {x["id"]: x for x in r.json()["results"]}
+    assert res[sid]["ok"] and not res[999999]["ok"] and r.json()["queued"] == 1
+    from app.db import session_scope
     from app.models import Job
     with session_scope() as db:
-        assert db.get(Job, jid).config_snapshot["upload"]["title"] == "夜のタッピング"
+        snap = db.get(Job, res[sid]["job_id"]).config_snapshot["upload"]
+        assert snap["title"] == "夜のタッピング" and snap["privacy"] == "private" and snap["per_day"] == 3
+    again = client.post("/api/v1/uploads/publish", json={**body, "channel_id": up_world["channel"]}).json()
+    assert again["queued"] == 0                       # already queued
+    item = next(i for i in again["items"] if i["id"] == sid)
+    assert item["state"] == "publishing" and item["publish"]["privacy"] == "private"
+    r = client.post(f"/api/v1/uploads/{sid}/cancel")
+    assert r.status_code == 200 and next(i for i in r.json()["items"] if i["id"] == sid)["state"] == "idle"
+    with session_scope() as db:
+        assert db.get(Job, res[sid]["job_id"]).hold == "CANCELED"
     # the hidden upload source never shows up as a live source
-    assert all(s.get("platform", "douyin") != "upload" and s.get("room_id") != "local"
-               for s in client.get("/api/v1/sources").json()["items"])
-    r = client.delete(f"/api/v1/uploads/{jid}")
-    assert r.status_code == 200
-    with session_scope() as db:
-        assert db.get(Job, jid).hold == "CANCELED"
-    with session_scope() as db:
-        settings_store.put(db, "uploads", {"title_mode": "ai"})
+    assert all(s["platform"] != "upload" for s in client.get("/api/v1/sources").json()["items"])
+    r = client.delete(f"/api/v1/uploads/{sid}")
+    assert r.status_code == 200 and all(i["id"] != sid for i in r.json()["items"])
 
 
 def test_update_check_and_request(up_world, client, monkeypatch, tmp_path):

@@ -1,7 +1,192 @@
-import { html, useState, useEffect, put, del, Btn, Badge, jobState, Field, Switch, TagInput, useApi, useInterval, fmtTime, fmtAgo, fmtBytes, toast, toastErr, uploadWithProgress } from '../lib.js';
+import { html, useState, useEffect, useRef, post, put, del, Btn, Badge, jobState, Field, Modal, Switch, TagInput, useApi, useInterval, fmtTime, fmtAgo, fmtBytes, fmtDur, toast, toastErr, uploadWithProgress } from '../lib.js';
 
 const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
+const ITEM_STATE = {
+  checking: ['b-info', '检查中'], bad: ['b-err', '无法读取'], idle: ['', '未发布'], publishing: ['b-accent', '发布中'],
+  published: ['b-ok', '已发布'], uploaded_private: ['b-ok', '已上传(私享)'], problem: ['b-err', '需处理'], missing: ['b-err', '文件缺失'],
+};
+const PRIVACY = { scheduled: '按时间定时公开', public: '上传后立即公开', private: '私享（只上传，不公开）' };
+const FILTERS = [['all', '全部'], ['idle', '未发布'], ['publishing', '发布中'], ['done', '已发布'], ['problem', '需处理']];
 
+// ------------------------------------------------------------- upload queue ---
+function UploadQueue({ onUploaded }) {
+  const [files, setFiles] = useState([]);       // {key, file, progress, state: wait|up|done|err|cancel, msg}
+  const [busy, setBusy] = useState(false);
+  const [drag, setDrag] = useState(false);
+  const xhr = useRef(null);
+  const stop = useRef(false);
+  const latest = useRef([]);
+  latest.current = files;
+  const add = (list) => setFiles((f) => [...f, ...[...list].map((file) => ({ key: Math.random(), file, progress: 0, state: 'wait', msg: '' }))]);
+  const upd = (key, x) => setFiles((f) => f.map((y) => (y.key === key ? { ...y, ...x } : y)));
+  const start = async () => {
+    setBusy(true); stop.current = false;
+    let ok = 0;
+    for (const f of [...latest.current]) {
+      if (stop.current) break;
+      const cur = latest.current.find((y) => y.key === f.key);
+      if (!cur || cur.state !== 'wait') continue;          // cancelled / removed meanwhile
+      const fd = new FormData();
+      fd.append('file', f.file);
+      upd(f.key, { state: 'up', msg: '' });
+      try {
+        const r = await uploadWithProgress('/uploads', fd, (p) => upd(f.key, { progress: p }), (x) => { xhr.current = { key: f.key, x }; });
+        upd(f.key, { state: 'done', progress: 1, msg: `${fmtDur(r.duration_s * 1e6)} · ${r.width}×${r.height}` });
+        ok++;
+      } catch (e) { upd(f.key, e.cancelled ? { state: 'cancel', msg: '' } : { state: 'err', msg: e.message }); }
+      xhr.current = null;
+    }
+    setBusy(false);
+    if (ok) { toast(`已加入素材库 ${ok} 个视频`, 'ok'); onUploaded(); }
+  };
+  const cancelOne = (key) => {
+    if (xhr.current && xhr.current.key === key) xhr.current.x.abort();
+    else upd(key, { state: 'cancel' });
+  };
+  const cancelAll = () => {
+    stop.current = true;
+    setFiles((all) => all.map((y) => (y.state === 'wait' ? { ...y, state: 'cancel' } : y)));
+    if (xhr.current) xhr.current.x.abort();
+  };
+  const waiting = files.filter((f) => f.state === 'wait').length;
+  return html`<div class="card"><h2>上传到素材库</h2>
+    <p class="muted small" style="margin-top:0">视频先进入下面的“本地素材库”，不会马上发布。在素材库里勾选视频再批量选择发布方式；也可以在模板编辑器里用它们对齐画面。</p>
+    <label class=${'dropzone' + (drag ? ' on' : '')} onDragOver=${(e) => { e.preventDefault(); setDrag(true); }}
+      onDragLeave=${() => setDrag(false)} onDrop=${(e) => { e.preventDefault(); setDrag(false); add(e.dataTransfer.files); }}>
+      <input type="file" multiple accept="video/*,.ts,.flv,.mkv" hidden onChange=${(e) => { add(e.target.files); e.target.value = ''; }} />
+      点击选择或把视频拖到这里（可多选：mp4 / mkv / mov / ts / flv / webm）
+    </label>
+    ${files.length > 0 && html`<table class="table" style="margin-top:10px"><tbody>
+      ${files.map((f) => html`<tr key=${f.key}>
+        <td style="max-width:320px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title=${f.file.name}>${f.file.name}</td>
+        <td class="muted small">${fmtBytes(f.file.size)}</td>
+        <td style="width:220px"><div class=${'bar' + (f.state === 'err' ? ' err' : '')} style="margin-top:4px"><i style=${`width:${Math.round(f.progress * 100)}%`}></i></div></td>
+        <td class="small">${{ wait: '待上传', cancel: html`<span class="muted">已取消</span>`, done: html`<span class="badge b-ok">已入库</span> ${f.msg}`,
+          err: html`<span class="badge b-err">失败</span> ${f.msg}` }[f.state] || `${Math.round(f.progress * 100)}%${f.progress >= 1 ? ' · 服务器检查中…' : ''}`}</td>
+        <td style="white-space:nowrap">
+          ${(f.state === 'wait' || f.state === 'up') && html`<button class="btn ghost sm" onClick=${() => cancelOne(f.key)}>取消</button>`}
+          ${!busy && f.state !== 'up' && html`<button class="btn ghost sm" onClick=${() => setFiles(files.filter((y) => y.key !== f.key))}>移除</button>`}</td>
+      </tr>`)}</tbody></table>
+      <div class="row" style="margin-top:10px"><span class="spacer" style="flex:1"></span>
+        ${busy ? html`<${Btn} kind="danger" onClick=${cancelAll}>全部取消<//>` :
+          html`<${Btn} onClick=${() => setFiles(files.filter((f) => f.state === 'wait' || f.state === 'up'))}>清除已完成/已取消<//>`}
+        <${Btn} kind="primary" disabled=${busy || !waiting} onClick=${start}>${busy ? '上传中…（请不要关闭页面）' : `开始上传${waiting ? `（${waiting} 个）` : ''}`}<//></div>`}
+  </div>`;
+}
+
+// ----------------------------------------------------------- publish dialog ---
+function PublishDialog({ data, ids, onClose, onDone }) {
+  const s = data.settings;
+  const hasTpl = data.templates.length > 0;
+  const [o, setO] = useState({
+    channel_id: s.channel_id || data.effective_channel_id || '', use_template: !!s.use_template && hasTpl,
+    template_id: s.template_id || (data.templates.length === 1 ? data.templates[0].id : ''), remove_speech: !!s.remove_speech,
+    title_mode: s.title_mode || 'ai', privacy: s.privacy || 'scheduled', per_day: s.per_day || 1,
+    publish_slots: s.publish_slots?.length ? s.publish_slots : ['20:00'],
+  });
+  const [remember, setRemember] = useState(true);
+  const [res, setRes] = useState(null);
+  const set = (k, v) => setO({ ...o, [k]: v });
+  const blocker = !o.channel_id ? '请选择发布频道' : o.use_template && !o.template_id ? '请选择模板，或关闭“使用模板”'
+    : o.privacy === 'scheduled' && (!o.publish_slots.length || o.publish_slots.some((x) => !HHMM.test(x))) ? '发布时间格式应为 HH:MM' : '';
+  const submit = async () => {
+    const body = { ids, ...o, channel_id: +o.channel_id, template_id: o.use_template ? +o.template_id : null, per_day: +o.per_day || 1 };
+    const r = await post('/uploads/publish', body);
+    if (remember) {
+      const { ids: _ids, ...defaults } = body;
+      await put('/uploads/settings', defaults).catch(() => {});
+    }
+    setRes(r); onDone();
+  };
+  const failed = res ? res.results.filter((x) => !x.ok) : [];
+  return html`<${Modal} title=${`发布 ${ids.length} 个视频`} onClose=${onClose} wide
+    footer=${res ? html`<${Btn} kind="primary" onClick=${onClose}>完成<//>` : html`${blocker && html`<span class="small err-text" style="margin-right:auto">${blocker}</span>`}
+      <${Btn} onClick=${onClose}>取消<//><${Btn} kind="primary" disabled=${!!blocker} onClick=${submit}>加入发布队列<//>`}>
+    ${res ? html`<div class=${'notice ' + (failed.length ? 'warn' : 'ok')}>已加入发布队列 ${res.queued} 个${failed.length ? `，${failed.length} 个没有加入：` : '。'}</div>
+      ${failed.map((x) => html`<div class="small">· ${x.filename || '#' + x.id}：${x.error}</div>`)}` : html`
+      ${!data.auto_publication && o.privacy !== 'private' && html`<div class="notice warn">仪表盘的“自动公开/定时公开”还没打开：视频会上传但保持<b>私享</b>。要公开请先到 <a href="#/dashboard">仪表盘</a> 打开它。</div>`}
+      <div class="fields-2">
+        <${Field} label="发布到频道"><select value=${o.channel_id} onChange=${(e) => set('channel_id', e.target.value)}>
+          <option value="">— 选择频道 —</option>
+          ${data.channels.map((c) => html`<option value=${c.id}>${c.title || '频道 #' + c.id}${c.auth_status === 'ok' ? '' : '（未授权）'}</option>`)}</select><//>
+        <${Field} label="标题" hint=${o.title_mode === 'ai' && !data.ai_ready ? 'AI 未配置：会用本地标题模板（带内容标签和编号）' : ''}><select value=${o.title_mode} onChange=${(e) => set('title_mode', e.target.value)}>
+          <option value="ai">AI 生成（和直播视频一样）</option><option value="filename">使用文件名</option></select><//>
+      </div>
+      <div class="row" style="gap:18px;flex-wrap:wrap;margin:6px 0 12px">
+        <${Switch} checked=${o.use_template} disabled=${!hasTpl} onChange=${(x) => set('use_template', x)} label=${hasTpl ? '套用模板' : '套用模板（还没有模板）'} />
+        ${o.use_template && html`<select value=${o.template_id} onChange=${(e) => set('template_id', e.target.value)} style="max-width:260px">
+          <option value="">— 选择模板 —</option>${data.templates.map((t) => html`<option value=${t.id}>${t.name}${t.width ? `（${t.width}×${t.height}）` : ''}</option>`)}</select>`}
+        <${Switch} checked=${o.remove_speech} onChange=${(x) => set('remove_speech', x)} label="去人声剪辑（剪掉讲话的部分）" />
+      </div>
+      <${Field} label="发布方式">
+        <div class="row" style="gap:16px;flex-wrap:wrap">${Object.entries(PRIVACY).map(([k, l]) => html`<label class="row" style="gap:6px">
+          <input type="radio" name="privacy" checked=${o.privacy === k} onChange=${() => set('privacy', k)} />${l}</label>`)}</div><//>
+      <div class="fields-2">
+        <${Field} label="每天发布几个" hint="每天最多上传这么多个，其余顺延到第二天">
+          <input type="number" min="1" max="20" value=${o.per_day} onInput=${(e) => set('per_day', e.target.value)} /><//>
+        ${o.privacy === 'scheduled' && html`<${Field} label="每天发布时间" hint="例如 12:00、20:00；按顺序排到这些时间点">
+          <${TagInput} value=${o.publish_slots} onChange=${(x) => set('publish_slots', x)} placeholder="HH:MM 回车" /><//>`}
+      </div>
+      <label class="row small" style="gap:6px"><input type="checkbox" checked=${remember} onChange=${(e) => setRemember(e.target.checked)} />记住这些选项，下次默认使用</label>`}
+  <//>`;
+}
+
+// ------------------------------------------------------------------ library ---
+function Library({ data, reload, setData }) {
+  const [sel, setSel] = useState(new Set());
+  const [filter, setFilter] = useState('all');
+  const [dialog, setDialog] = useState(null);
+  const isDone = (x) => x.state === 'published' || x.state === 'uploaded_private';
+  const match = (x) => filter === 'all' || (filter === 'done' ? isDone(x) : x.state === filter);
+  const items = data.items.filter(match);
+  const selectable = (x) => x.state === 'idle';
+  const chosen = data.items.filter((x) => sel.has(x.id) && selectable(x));
+  const toggle = (id) => { const n = new Set(sel); if (n.has(id)) n.delete(id); else n.add(id); setSel(n); };
+  const allIdle = items.filter(selectable);
+  const counts = {
+    idle: data.items.filter((x) => x.state === 'idle').length, publishing: data.items.filter((x) => x.state === 'publishing').length,
+    done: data.items.filter(isDone).length, problem: data.items.filter((x) => x.state === 'problem').length,
+  };
+  const tplLink = (id) => (data.templates.length ? `#/templates/${data.templates[0].id}?upload=${id}` : '#/templates');
+  const cancel = async (x) => { if (!confirm(`取消发布「${x.filename}」？视频会留在素材库里。`)) return; setData(await post(`/uploads/${x.id}/cancel`)); toast('已取消发布', 'ok'); };
+  const remove = async (list) => {
+    if (!confirm(list.length === 1 ? `删除「${list[0].filename}」？视频文件会一起删除。` : `删除选中的 ${list.length} 个视频？视频文件会一起删除。`)) return;
+    let d = null;
+    for (const x of list) { try { d = await del(`/uploads/${x.id}`); } catch (e) { toastErr(`${x.filename}：${e.message}`); } }
+    if (d) setData(d);
+    setSel(new Set());
+  };
+  return html`<div class="card"><h2>本地素材库 <span class="muted small">（${data.items.length} 个）</span></h2>
+    <div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:10px">
+      <div class="tabs" style="margin:0">${FILTERS.map(([k, l]) => html`<button class=${filter === k ? 'on' : ''} onClick=${() => setFilter(k)}>${l}${k !== 'all' && counts[k] ? ` ${counts[k]}` : ''}</button>`)}</div>
+      <span class="spacer" style="flex:1"></span>
+      ${allIdle.length > 0 && html`<${Btn} sm onClick=${() => setSel(chosen.length === allIdle.length ? new Set() : new Set(allIdle.map((x) => x.id)))}>${chosen.length === allIdle.length ? '取消全选' : `全选未发布（${allIdle.length}）`}<//>`}
+      <${Btn} sm kind="danger" disabled=${!chosen.length} onClick=${() => remove(chosen)}>删除所选<//>
+      <${Btn} kind="primary" disabled=${!chosen.length} onClick=${() => setDialog(chosen.map((x) => x.id))}>发布所选${chosen.length ? `（${chosen.length}）` : ''}<//>
+    </div>
+    ${items.length === 0 ? html`<div class="empty">${data.items.length ? '没有符合条件的视频' : '素材库是空的，先在上面上传视频'}</div>` : html`<div class="table-wrap"><table class="table"><thead><tr>
+      <th></th><th></th><th>视频</th><th>状态</th><th>发布设置</th><th>标题 / 发布时间</th><th></th></tr></thead><tbody>
+      ${items.map((x) => html`<tr key=${x.id}>
+        <td><input type="checkbox" disabled=${!selectable(x)} checked=${sel.has(x.id) && selectable(x)} onChange=${() => toggle(x.id)} /></td>
+        <td style="width:96px">${x.file_ok ? html`<img src=${`/api/v1/uploads/${x.id}/thumb.jpg`} loading="lazy" style="width:88px;height:50px;object-fit:cover;border-radius:6px;background:var(--panel-2)" />` : html`<div class="muted small">${x.file_deleted ? '已删除' : '—'}</div>`}</td>
+        <td style="max-width:260px"><div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title=${x.filename}>${x.filename}</div>
+          <div class="small muted">${x.duration_s != null ? fmtDur(x.duration_s * 1e6) : '—'}${x.width ? ` · ${x.width}×${x.height}` : ''}${x.size ? ` · ${fmtBytes(x.size)}` : ''} · ${fmtAgo(x.created_at)}</div></td>
+        <td>${(() => { const [c, l] = ITEM_STATE[x.state] || ['', x.state]; return html`<span class=${'badge ' + c}>${l}</span>`; })()}
+          ${x.job && html`<div class="small"><a href=${'#/jobs/' + x.job.id}>任务 #${x.job.id}</a> · <${Badge} s=${jobState(x.job)} /></div>`}
+          ${x.job?.error_message && x.state === 'problem' && html`<div class="small err-text" title=${x.job.error_message}>${x.job.error_message.slice(0, 60)}</div>`}</td>
+        <td class="small">${x.publish ? html`${x.publish.use_template ? '模板' : '原画面'}${x.publish.remove_speech ? ' · 去人声' : ''}<br />${PRIVACY[x.publish.privacy] || ''}${x.publish.privacy === 'scheduled' ? `（每天 ${x.publish.per_day} 个 · ${(x.publish.publish_slots || []).join('、')}）` : ''}` : html`<span class="muted">—</span>`}</td>
+        <td class="small" style="max-width:240px">${x.job?.title || '—'}${x.job?.publish_at ? html`<div class="muted">${fmtTime(x.job.publish_at)}</div>` : ''}</td>
+        <td style="white-space:nowrap">
+          ${x.state === 'idle' && html`<${Btn} sm kind="primary" onClick=${() => setDialog([x.id])}>发布<//>`}
+          ${x.state === 'publishing' && !x.job?.video_id && html`<${Btn} sm onClick=${() => cancel(x)}>取消发布<//>`}
+          ${x.file_ok && html`<a class="btn sm ghost" href=${tplLink(x.id)} title="在模板编辑器里用这个视频对齐画面">做模板</a>`}
+          ${x.state !== 'publishing' && html`<${Btn} sm kind="ghost" onClick=${() => remove([x])}>${x.file_deleted ? '移除记录' : '删除'}<//>`}</td>
+      </tr>`)}</tbody></table></div>`}
+    ${dialog && html`<${PublishDialog} data=${data} ids=${dialog} onClose=${() => setDialog(null)} onDone=${() => { setSel(new Set()); reload(); }} />`}
+  </div>`;
+}
+
+// ----------------------------------------------------------------- defaults ---
 function SettingsCard({ data, onSaved }) {
   const [v, setV] = useState(data.settings);
   const [dirty, setDirty] = useState(false);
@@ -9,113 +194,26 @@ function SettingsCard({ data, onSaved }) {
   useEffect(() => { if (!dirty) setV(data.settings); }, [data.settings]);
   const set = (k, x) => { setV({ ...v, [k]: x }); setDirty(true); };
   const save = async () => {
-    const bad = (v.publish_slots || []).filter((x) => !HHMM.test(x));
-    if (bad.length) { toastErr(`发布时间格式应为 HH:MM：${bad.join('、')}`); return; }
     const r = await put('/uploads/settings', {
-      channel_id: v.channel_id ? +v.channel_id : null, template_id: v.template_id ? +v.template_id : null,
-      use_template: !!v.use_template, remove_speech: !!v.remove_speech, title_mode: v.title_mode,
       content_tags_ja: v.content_tags_ja, content_tags_en: v.content_tags_en, description: v.description,
-      per_day: +v.per_day || 1, publish_slots: v.publish_slots, min_total_seconds: +v.min_total_seconds || 30,
+      min_total_seconds: +v.min_total_seconds || 30, delete_after_publish: !!v.delete_after_publish,
     });
     setDirty(false); onSaved(r); toast('已保存', 'ok');
   };
-  const autoName = data.channel_auto && (data.channels.find((c) => c.id === data.effective_channel_id) || {}).title;
-  return html`<div class="card"><h2>发布设置 ${dirty && html`<span class="badge b-warn">未保存</span>`}</h2>
-    <div class="fields-3">
-      <${Field} label="发布到频道" hint=${autoName ? `未选择时自动使用唯一的已授权频道：${autoName}` : ''}><select value=${v.channel_id || ''} onChange=${(e) => set('channel_id', e.target.value)}>
-        <option value="">${autoName ? `自动（${autoName}）` : '— 请选择 —'}</option>
-        ${data.channels.map((c) => html`<option value=${c.id}>${c.title || '频道 #' + c.id}${c.enabled ? '' : '（已停用）'}${c.auth_status === 'ok' ? '' : '（未授权）'}</option>`)}</select><//>
-      <${Field} label="默认模板" hint=${data.templates.length ? '上传时打开“使用模板”才会套用' : '还没有模板，可以先不用模板（按原画面发布）'}><select value=${v.template_id || ''} onChange=${(e) => set('template_id', e.target.value)}>
-        <option value="">— 不设置 —</option>
-        ${data.templates.map((t) => html`<option value=${t.id}>${t.name}${t.width ? `（${t.width}×${t.height}）` : ''}</option>`)}</select><//>
-      <${Field} label="标题"><select value=${v.title_mode} onChange=${(e) => set('title_mode', e.target.value)}>
-        <option value="ai">AI 生成（和直播视频一样）</option><option value="filename">使用文件名</option></select><//>
-      <${Field} label="每天发布几个" hint="每天最多上传这么多个本地视频">
-        <input type="number" min="1" max="20" value=${v.per_day} onInput=${(e) => set('per_day', e.target.value)} /><//>
-      <${Field} label="每天发布时间" hint="例如 12:00、20:00；按顺序排到这些时间点"><${TagInput} value=${v.publish_slots} onChange=${(x) => set('publish_slots', x)} placeholder="HH:MM 回车" /><//>
-      <${Field} label="去人声后最短（秒）" hint="剩下的内容比这短就不发布，进入异常中心">
-        <input type="number" min="1" value=${v.min_total_seconds} onInput=${(e) => set('min_total_seconds', e.target.value)} /><//>
-    </div>
+  return html`<div class="card"><h2>素材库设置 ${dirty && html`<span class="badge b-warn">未保存</span>`}</h2>
     <div class="fields-2">
       <${Field} label="内容标签（日文，AI 标题用）"><${TagInput} value=${v.content_tags_ja} onChange=${(x) => set('content_tags_ja', x)} /><//>
       <${Field} label="内容标签（英文）"><${TagInput} value=${v.content_tags_en} onChange=${(x) => set('content_tags_en', x)} /><//>
     </div>
     <${Field} label="内容简介（AI 标题用）"><textarea value=${v.description} onInput=${(e) => set('description', e.target.value)} /><//>
-    <div class="row"><${Switch} checked=${v.use_template && data.templates.length > 0} disabled=${!data.templates.length} onChange=${(x) => set('use_template', x)} label="上传时默认使用模板" />
-      <${Switch} checked=${v.remove_speech} onChange=${(x) => set('remove_speech', x)} label="上传时默认去人声剪辑" />
-      <span class="spacer" style="flex:1"></span><${Btn} kind="primary" onClick=${save}>保存<//></div>
-    <p class="muted small">发布方式（公开 / 定时 / 私享）跟随频道设置；“公开”会按上面的时间点定时公开。需要在仪表盘打开“自动公开/定时公开”。</p>
-  </div>`;
-}
-
-function UploadCard({ data, onDone }) {
-  const s = data.settings;
-  const hasTpl = data.templates.length > 0;
-  const [files, setFiles] = useState([]);
-  const [useTpl, setUseTpl] = useState(!!s.use_template && hasTpl);
-  const [tpl, setTpl] = useState(s.template_id || (data.templates.length === 1 ? data.templates[0].id : ''));
-  const [rmSpeech, setRmSpeech] = useState(!!s.remove_speech);
-  const [busy, setBusy] = useState(false);
-  const [drag, setDrag] = useState(false);
-  const add = (list) => setFiles((f) => [...f, ...[...list].map((file) => ({ file, progress: 0, state: 'wait', msg: '' }))]);
-  const upd = (i, x) => setFiles((f) => f.map((y, j) => (j === i ? { ...y, ...x } : y)));
-  const pickChannel = async (id) => { onDone(await put('/uploads/settings', { channel_id: id ? +id : null })); toast('已保存发布频道', 'ok'); };
-  const start = async () => {
-    setBusy(true);
-    let ok = 0;
-    for (let i = 0; i < files.length; i++) {
-      if (files[i].state === 'done') continue;
-      const fd = new FormData();
-      fd.append('file', files[i].file);
-      fd.append('use_template', useTpl ? 'true' : 'false');
-      fd.append('remove_speech', rmSpeech ? 'true' : 'false');
-      if (useTpl) fd.append('template_id', String(tpl));
-      upd(i, { state: 'up', msg: '' });
-      try {
-        const r = await uploadWithProgress('/uploads', fd, (p) => upd(i, { progress: p }));
-        upd(i, { state: 'done', progress: 1, msg: `任务 #${r.job_id} · ${Math.round(r.duration_s / 60 * 10) / 10} 分钟 · ${r.width}×${r.height}` });
-        ok++;
-      } catch (e) { upd(i, { state: 'err', msg: e.message }); }
-    }
-    setBusy(false);
-    if (ok) { toast(`已上传 ${ok} 个视频`, 'ok'); onDone(); }
-  };
-  const channelId = data.effective_channel_id;
-  const pending = files.filter((f) => f.state !== 'done').length;
-  // why the start button is disabled, in words
-  const blocker = !channelId ? '请先选择发布频道' : useTpl && !tpl ? '请选择模板，或关闭“使用模板”' : !pending ? '请先添加视频' : '';
-  return html`<div class="card"><h2>上传视频</h2>
-    <div class="row" style="gap:18px;flex-wrap:wrap;align-items:center">
-      <label class="row" style="gap:8px">发布到
-        <select value=${s.channel_id || ''} onChange=${(e) => pickChannel(e.target.value)} style="max-width:260px">
-          <option value="">${data.channel_auto ? `自动（${(data.channels.find((c) => c.id === channelId) || {}).title || ''}）` : '— 选择频道 —'}</option>
-          ${data.channels.map((c) => html`<option value=${c.id}>${c.title || '频道 #' + c.id}${c.auth_status === 'ok' ? '' : '（未授权）'}</option>`)}</select></label>
-      <${Switch} checked=${useTpl} disabled=${!hasTpl} onChange=${setUseTpl} label="使用模板" />
-      ${useTpl && html`<select value=${tpl} onChange=${(e) => setTpl(e.target.value)} style="max-width:260px">
-        <option value="">— 选择模板 —</option>${data.templates.map((t) => html`<option value=${t.id}>${t.name}</option>`)}</select>`}
-      <${Switch} checked=${rmSpeech} onChange=${setRmSpeech} label="去人声剪辑（剪掉讲话的部分）" />
+    <div class="fields-2">
+      <${Field} label="去人声后最短（秒）" hint="剩下的内容比这短就不发布，进入异常中心">
+        <input type="number" min="1" value=${v.min_total_seconds} onInput=${(e) => set('min_total_seconds', e.target.value)} /><//>
+      <${Field} label="发布成功后" hint="已公开或已上传为私享后，删除素材库里的原视频和合成文件，节省磁盘">
+        <${Switch} checked=${v.delete_after_publish} onChange=${(x) => set('delete_after_publish', x)} label="自动删除本地视频" /><//>
     </div>
-    ${!data.channels.length && html`<div class="notice warn" style="margin-top:10px">还没有授权 YouTube 频道，请先到 <a href="#/channels">频道</a> 页面授权。</div>`}
-    ${channelId && (!data.auto_publication || data.channel_mode === 'private') && html`<div class="notice warn" style="margin-top:10px">${!data.auto_publication ? html`仪表盘的“自动公开/定时公开”还没打开：视频会上传到 YouTube 但保持<b>私享</b>。要按时间公开，请到 <a href="#/dashboard">仪表盘</a> 打开它。` : html`频道的发布方式是“私享”：视频会上传但不公开。要按时间公开，请到 <a href="#/channels">频道</a> 把发布方式改成“公开”或“定时”。`}</div>`}
-    ${s.title_mode === 'ai' && !data.ai_ready && html`<p class="muted small">AI 还没配置，标题会用本地模板生成（带内容标签和编号）；想直接用文件名做标题，可在下方“发布设置 → 标题”里改成“使用文件名”。</p>`}
-    ${!hasTpl && html`<p class="muted small">还没有模板，视频会按原画面发布；需要背景、贴纸、片尾时先到 <a href="#/templates">模板编辑器</a> 创建模板。</p>`}
-    <p class="muted small">不使用模板：按原画面发布。去人声剪辑：先检测讲话，只保留没人讲话的部分拼接成片。每个文件生成一个视频，按“发布设置”里的时间每天发布。</p>
-    <label class=${'dropzone' + (drag ? ' on' : '')} onDragOver=${(e) => { e.preventDefault(); setDrag(true); }}
-      onDragLeave=${() => setDrag(false)} onDrop=${(e) => { e.preventDefault(); setDrag(false); add(e.dataTransfer.files); }}>
-      <input type="file" multiple accept="video/*,.ts,.flv,.mkv" hidden onChange=${(e) => { add(e.target.files); e.target.value = ''; }} />
-      点击选择或把视频拖到这里（可多选：mp4 / mkv / mov / ts / flv / webm）
-    </label>
-    ${files.length > 0 && html`<table class="table" style="margin-top:10px"><tbody>
-      ${files.map((f, i) => html`<tr key=${i}>
-        <td style="max-width:320px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${f.file.name}</td>
-        <td class="muted small">${fmtBytes(f.file.size)}</td>
-        <td style="width:220px"><div class=${'bar' + (f.state === 'err' ? ' err' : '')} style="margin-top:4px"><i style=${`width:${Math.round(f.progress * 100)}%`}></i></div></td>
-        <td class="small">${f.state === 'wait' ? '待上传' : f.state === 'up' ? `${Math.round(f.progress * 100)}%${f.progress >= 1 ? ' · 服务器检查中…' : ''}` : f.state === 'done' ? html`<span class="badge b-ok">已加入</span> ${f.msg}` : html`<span class="badge b-err">失败</span> ${f.msg}`}</td>
-        <td>${!busy && f.state !== 'done' && html`<button class="btn ghost sm" onClick=${() => setFiles(files.filter((_, j) => j !== i))}>移除</button>`}</td>
-      </tr>`)}</tbody></table>`}
-    <div class="row" style="margin-top:10px">${!busy && blocker && html`<span class="small err-text">${blocker}</span>`}<span class="spacer" style="flex:1"></span>
-      ${!busy && files.some((f) => f.state === 'done') && html`<${Btn} onClick=${() => setFiles(files.filter((f) => f.state !== 'done'))}>清除已完成<//>`}
-      <${Btn} kind="primary" disabled=${busy || !!blocker} onClick=${start}>${busy ? '上传中…（请不要关闭页面）' : `开始上传${pending ? `（${pending} 个）` : ''}`}<//></div>
+    <div class="row"><span class="spacer" style="flex:1"></span><${Btn} kind="primary" onClick=${save}>保存<//></div>
+    <p class="muted small">频道、模板、发布方式、每天几点几个在“发布所选”时选择，勾选“记住这些选项”后下次会默认带上。</p>
   </div>`;
 }
 
@@ -127,21 +225,8 @@ export function Uploads() {
   return html`
     <div class="topbar"><h1>本地上传</h1><span class="spacer"></span>
       <a class="btn ghost sm" href="/static/docs/guide.html#uploads" target="_blank" rel="noopener">使用说明 ↗</a></div>
-    <${UploadCard} data=${d} onDone=${() => ov.reload()} />
-    <${SettingsCard} data=${d} onSaved=${(r) => ov.setData(r)} />
-    <div class="card"><h2>上传任务 <span class="muted small">（最近 200 个）</span></h2>
-      ${d.items.length === 0 ? html`<div class="empty">还没有上传的视频</div>` : html`<table class="table"><thead><tr>
-        <th>#</th><th>文件</th><th>状态</th><th>处理</th><th>标题</th><th>发布时间</th><th>更新</th><th></th></tr></thead><tbody>
-        ${d.items.map((j) => html`<tr key=${j.id}>
-          <td><a href=${'#/jobs/' + j.id}>${j.id}</a></td>
-          <td style="max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title=${j.filename}>${j.filename}</td>
-          <td><${Badge} s=${jobState(j)} />${j.error_message && html`<div class="small err-text" title=${j.error_message}>${j.error_message.slice(0, 60)}</div>`}</td>
-          <td class="small">${j.use_template ? '模板' : '原画面'}${j.remove_speech ? ' · 去人声' : ''}</td>
-          <td class="small" style="max-width:260px">${j.title || '—'}</td>
-          <td class="small">${j.publish_at ? fmtTime(j.publish_at) : (j.next_run_at && j.stage === 'UPLOADING' ? '排队：' + fmtTime(j.next_run_at) : '—')}</td>
-          <td class="small muted">${fmtAgo(j.updated_at)}</td>
-          <td>${!j.video_id && !['CANCELED'].includes(j.status) && !['PUBLISHED', 'SCHEDULED', 'READY_PRIVATE', 'PROCESSING'].includes(j.stage) && html`
-            <${Btn} sm kind="ghost" onClick=${async () => { if (!confirm(`删除「${j.filename}」？视频文件会一起删除。`)) return; await del('/uploads/' + j.id); ov.reload(); }}>删除<//>`}</td>
-        </tr>`)}</tbody></table>`}
-    </div>`;
+    ${!d.channels.length && html`<div class="notice warn">还没有授权 YouTube 频道。可以先上传视频进素材库；发布前请到 <a href="#/channels">频道</a> 页面授权。</div>`}
+    <${UploadQueue} onUploaded=${() => ov.reload()} />
+    <${Library} data=${d} reload=${() => ov.reload()} setData=${(x) => ov.setData(x)} />
+    <${SettingsCard} data=${d} onSaved=${(r) => ov.setData(r)} />`;
 }

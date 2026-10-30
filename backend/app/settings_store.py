@@ -176,6 +176,8 @@ DEFAULTS: dict[str, Any] = {
         "content_tags_ja": [], "content_tags_en": [], "description": "",
         "per_day": 1,                      # uploads published per channel and local day
         "publish_slots": ["20:00"],
+        "privacy": "scheduled",            # scheduled: public at the slots | public: right away | private
+        "delete_after_publish": True,      # remove the library file (and the render) once published
         "min_piece_seconds": 3,            # speech removal: shorter quiet gaps are dropped
         "min_total_seconds": 30,           # speech removal: refuse when less remains
     },

@@ -10,10 +10,13 @@ export { h, render, Fragment, useState, useEffect, useRef, useCallback, useMemo 
 let csrf = '';
 export const setCsrf = (t) => { csrf = t || ''; };
 
-// multipart upload with progress (fetch cannot report upload progress)
-export function uploadWithProgress(path, form, onProgress) {
+// multipart upload with progress (fetch cannot report upload progress);
+// onXhr receives the request so the caller can abort() it
+export function uploadWithProgress(path, form, onProgress, onXhr) {
   return new Promise((resolve, reject) => {
     const x = new XMLHttpRequest();
+    if (onXhr) onXhr(x);
+    x.onabort = () => { const e = new Error('已取消'); e.cancelled = true; reject(e); };
     x.open('POST', '/api/v1' + path);
     x.setRequestHeader('X-CSRF-Token', csrf);
     x.upload.onprogress = (e) => e.lengthComputable && onProgress && onProgress(e.loaded / e.total);

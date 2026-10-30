@@ -1,9 +1,12 @@
-"""Local video uploads: every uploaded file becomes one ``kind="upload"`` job.
+"""Local video library: uploaded files are kept as library items and published
+in batches; every published item becomes one ``kind="upload"`` job.
 
-Uploads hang off one hidden source row (platform "upload") so the rest of the
-pipeline -- titles from its content tags, the media worker, reservations,
-retention -- works unchanged.  The source is never enabled, so the scheduler
-and recorder ignore it and live jobs never pick its material.
+Items hang off one hidden source row (platform "upload") so the rest of the
+pipeline -- titles from its content tags, the media worker, reservations --
+works unchanged.  The source is never enabled, so the scheduler and recorder
+ignore it and live jobs never pick its material.  Retention leaves library
+files alone (cleanup.py); they go away when the user deletes them or, if
+``uploads.delete_after_publish`` is on, after their video was published.
 """
 from __future__ import annotations
 
@@ -15,11 +18,12 @@ from sqlalchemy.orm import Session
 
 from .. import settings_store
 from ..db import utcnow
-from ..models import Channel, Job, LiveSource, MediaFile, RangeReservation, RecordingSession, Template
+from ..models import Channel, Job, LiveSource, MediaFile, Publication, RangeReservation, RecordingSession, Template
 from . import states as S
 
 UPLOAD_PLATFORM = "upload"
 UPLOAD_ROOM = "local"
+PRIVACY = ("scheduled", "public", "private")
 
 
 class UploadError(ValueError):
@@ -44,6 +48,11 @@ def upload_source(db: Session) -> LiveSource:
     return src
 
 
+def upload_source_id(db: Session) -> int | None:
+    return db.scalar(select(LiveSource.id).where(LiveSource.platform == UPLOAD_PLATFORM,
+                                                 LiveSource.room_id == UPLOAD_ROOM))
+
+
 def effective_channel(db: Session) -> Channel | None:
     """The channel uploads go to: the one chosen on the upload page, or -- when none is
     chosen -- the only enabled, authorised channel (the common single-channel setup)."""
@@ -54,12 +63,13 @@ def effective_channel(db: Session) -> Channel | None:
     return usable[0] if len(usable) == 1 else None
 
 
-def check_target(db: Session, use_template: bool, template_id: int | None) -> tuple[Channel, int | None]:
+def check_target(db: Session, use_template: bool, template_id: int | None,
+                 channel_id: int | None = None) -> tuple[Channel, int | None]:
     """Channel and template version an upload would be published with."""
     cfg = settings_store.get(db, "uploads")
-    ch = effective_channel(db)
+    ch = db.get(Channel, channel_id) if channel_id else effective_channel(db)
     if ch is None or not ch.enabled:
-        raise UploadError("请先在“本地上传”页面选择发布频道（频道需已授权并启用）")
+        raise UploadError("请先选择发布频道（频道需已授权并启用）")
     if not use_template:
         return ch, None
     tpl = db.get(Template, template_id or cfg.get("template_id") or 0)
@@ -68,35 +78,109 @@ def check_target(db: Session, use_template: bool, template_id: int | None) -> tu
     return ch, tpl.current_version_id
 
 
-def create_upload_job(db: Session, path: Path, duration_us: int, filename: str, *, use_template: bool,
-                      template_id: int | None, remove_speech: bool, title: str = "") -> Job:
-    """Register an already stored, probed file and queue its job.
-
-    The whole file is reserved for the job at once, so retention never deletes
-    it while the job waits for its publishing day."""
-    ch, tv_id = check_target(db, use_template, template_id)
+def add_library_item(db: Session, path: Path, duration_us: int, filename: str) -> RecordingSession:
+    """Register an already stored, probed file in the library (nothing is published yet)."""
     src = upload_source(db)
-    cfg = settings_store.get(db, "uploads")
-    all_settings = settings_store.get_all(db)
     now = utcnow()
     sess = RecordingSession(source_id=src.id, live_key=f"upload-{uuid.uuid4().hex[:10]}", started_at=now,
                             ended_at=now, status="ended", run_count=1, is_upload=True, title=filename[:250])
     db.add(sess)
     db.flush()
     db.add(MediaFile(source_id=src.id, session_id=sess.id, run_no=0, seq=0, path=str(path), session_offset_us=0,
-                     duration_us=duration_us, status="closed", closed_at=now,
-                     vad_status="pending" if remove_speech else "skipped"))
+                     duration_us=duration_us, status="closed", closed_at=now, vad_status="skipped"))
+    db.flush()
+    return sess
+
+
+def item_jobs(db: Session, session_ids: list[int] | None = None) -> dict[int, list[Job]]:
+    """Upload jobs per library item (newest first)."""
+    out: dict[int, list[Job]] = {}
+    for j in db.scalars(select(Job).where(Job.kind == "upload").order_by(Job.id.desc())):
+        sid = ((j.config_snapshot or {}).get("upload") or {}).get("session_id")
+        if sid is not None and (session_ids is None or sid in session_ids):
+            out.setdefault(int(sid), []).append(j)
+    return out
+
+
+def live_job(jobs: list[Job]) -> Job | None:
+    """The job that still owns an item: running, waiting, or already published."""
+    for j in jobs:
+        if j.hold == S.CANCELED:
+            continue
+        if j.hold == S.FAILED and j.stage not in S.TERMINAL_STAGES:
+            continue
+        return j
+    return None
+
+
+def publish_item(db: Session, sess: RecordingSession, opts: dict) -> Job:
+    """Queue one library item for publishing with the batch options.
+
+    opts: channel_id, use_template, template_id, remove_speech, title_mode
+    ("ai" | "filename"), privacy ("scheduled" | "public" | "private"),
+    per_day, publish_slots.  The whole file is reserved for the job."""
+    if live_job(item_jobs(db, [sess.id]).get(sess.id, [])) is not None:
+        raise UploadError("这个视频已经在发布队列里或已发布")
+    mf = db.scalar(select(MediaFile).where(MediaFile.session_id == sess.id).order_by(MediaFile.seq).limit(1))
+    if mf is None or mf.status in ("deleted", "bad"):
+        raise UploadError("视频文件不存在或无法读取")
+    use_template, remove_speech = bool(opts.get("use_template")), bool(opts.get("remove_speech"))
+    ch, tv_id = check_target(db, use_template, opts.get("template_id"), opts.get("channel_id"))
+    privacy = opts.get("privacy") if opts.get("privacy") in PRIVACY else "scheduled"
+    if remove_speech and mf.vad_status == "skipped":
+        mf.vad_status = "pending"          # the media worker analyses it now
+    src = upload_source(db)
+    cfg = settings_store.get(db, "uploads")
+    all_settings = settings_store.get_all(db)
+    title = Path(sess.title or "").stem if opts.get("title_mode") == "filename" else (opts.get("title") or "")
     snap = {k: all_settings[k] for k in ("pipeline", "encode", "qc", "vad", "title")}
     snap["source"] = {"content_tags_ja": src.content_tags_ja, "content_tags_en": src.content_tags_en}
-    snap["upload"] = {"session_id": sess.id, "filename": filename, "title": title.strip()[:100],
-                      "title_mode": cfg.get("title_mode", "ai"), "use_template": use_template,
-                      "remove_speech": remove_speech, "min_piece_seconds": cfg.get("min_piece_seconds", 3),
+    snap["upload"] = {"session_id": sess.id, "filename": sess.title, "title": title.strip()[:100],
+                      "title_mode": opts.get("title_mode") or cfg.get("title_mode", "ai"),
+                      "use_template": use_template, "remove_speech": remove_speech, "privacy": privacy,
+                      "per_day": max(1, min(20, int(opts.get("per_day") or cfg.get("per_day", 1)))),
+                      "publish_slots": list(opts.get("publish_slots") or cfg.get("publish_slots") or ["20:00"]),
+                      "min_piece_seconds": cfg.get("min_piece_seconds", 3),
                       "min_total_seconds": cfg.get("min_total_seconds", 30)}
     job = Job(source_id=src.id, channel_id=ch.id, kind="upload", stage=S.WAITING_MATERIAL, template_version_id=tv_id,
               config_snapshot=snap, output={}, priority=80)
     db.add(job)
     db.flush()
-    db.add(RangeReservation(job_id=job.id, source_id=src.id, session_id=sess.id, start_us=0, end_us=duration_us,
-                            timeline_order=0, state="reserved"))
+    db.add(RangeReservation(job_id=job.id, source_id=src.id, session_id=sess.id, start_us=0,
+                            end_us=int(mf.duration_us or 0), timeline_order=0, state="reserved"))
     db.flush()
     return job
+
+
+def cancel_item_job(db: Session, sess_id: int) -> Job | None:
+    """Take an item out of the publishing queue (only before anything reached YouTube)."""
+    j = live_job(item_jobs(db, [sess_id]).get(sess_id, []))
+    if j is None:
+        return None
+    if db.scalar(select(Publication).where(Publication.job_id == j.id)) is not None:
+        raise UploadError("视频已开始上传到 YouTube，不能取消；可以到任务详情处理")
+    if j.lease_owner:
+        raise UploadError("任务正在处理中（合成或检测），请稍后再取消")
+    j.hold = S.CANCELED
+    for r in db.scalars(select(RangeReservation).where(RangeReservation.job_id == j.id)):
+        r.state = "released"
+    return j
+
+
+def delete_item_files(db: Session, sess_id: int) -> int:
+    n = 0
+    for f in db.scalars(select(MediaFile).where(MediaFile.session_id == sess_id, MediaFile.status != "deleted")):
+        Path(f.path).unlink(missing_ok=True)
+        Path(f.path + ".jpg").unlink(missing_ok=True)     # library thumbnail
+        f.status, f.deleted_at = "deleted", utcnow()
+        n += 1
+    return n
+
+
+def create_upload_job(db: Session, path: Path, duration_us: int, filename: str, *, use_template: bool,
+                      template_id: int | None, remove_speech: bool, title: str = "", **opts) -> Job:
+    """Add a file to the library and queue it right away (used by tests and scripts)."""
+    check_target(db, use_template, template_id, opts.get("channel_id"))
+    sess = add_library_item(db, path, duration_us, filename)
+    return publish_item(db, sess, {"use_template": use_template, "template_id": template_id,
+                                   "remove_speech": remove_speech, "title": title, **opts})

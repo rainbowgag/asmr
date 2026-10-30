@@ -326,6 +326,7 @@ def restore_version(tid: int, vid: int, db: Session = Depends(get_db), u: User =
 class PreviewIn(BaseModel):
     spec: dict
     source_id: int | None = None
+    upload_id: int | None = None       # a local-library video (its recording session id)
     at_s: float = Field(10.0, ge=0)
     seconds: float = Field(10.0, ge=1, le=10)
 
@@ -333,7 +334,9 @@ class PreviewIn(BaseModel):
 def _preview_inputs(db: Session, body: PreviewIn):
     spec = _validate_spec(db, body.spec)
     q = select(MediaFile).where(MediaFile.status == "ok")
-    if body.source_id:
+    if body.upload_id:
+        q = q.where(MediaFile.session_id == body.upload_id)
+    elif body.source_id:
         q = q.where(MediaFile.source_id == body.source_id)
     f = db.scalar(q.order_by(MediaFile.id.desc()).limit(1))
     if f is None:
