@@ -5,6 +5,7 @@ import hashlib
 import hmac
 import json
 import smtplib
+import socket
 import ssl
 from email.message import EmailMessage
 from email.utils import formataddr, make_msgid
@@ -51,8 +52,27 @@ def send_mail(cfg: dict, password: str | None, recipients: list[str], subject: s
                     s.login(cfg["username"], password or "")
                 s.send_message(msg)
     except (smtplib.SMTPException, OSError, ssl.SSLError) as e:
-        raise MailError(redact(f"{type(e).__name__}: {e}")[:300]) from e
+        raise MailError(redact(f"{type(e).__name__}: {e}")[:300] + _hint(e, cfg)) from e
     return msg["Message-ID"]
+
+
+def _hint(e: Exception, cfg: dict) -> str:
+    """A plain-language reason for the common SMTP failures."""
+    host, user = str(cfg.get("host") or "").lower(), str(cfg.get("username") or "")
+    gmail = "gmail" in host or "googlemail" in host
+    login = ("。Gmail：用户名填完整邮箱地址，密码填 16 位“应用专用密码”（不是 Gmail 登录密码）" if gmail else
+             "。用户名一般是完整邮箱地址；密码用邮箱的“授权码 / 应用专用密码”，不是登录密码")
+    if gmail and "@" not in user:
+        return f"（用户名“{user}”不是完整邮箱地址{login}）"
+    if isinstance(e, smtplib.SMTPAuthenticationError):
+        return f"（邮箱拒绝了用户名或密码{login}）"
+    if isinstance(e, smtplib.SMTPServerDisconnected):
+        return f"（连接被邮件服务器关闭，最常见的原因是用户名或密码不被接受{login}）"
+    if isinstance(e, smtplib.SMTPSenderRefused):
+        return "（发件地址被拒绝：发件地址要和登录的邮箱账号一致）"
+    if isinstance(e, (socket.timeout, TimeoutError)) or "Network is unreachable" in str(e):
+        return "（连不上邮件服务器：检查主机名和端口，465 用 SSL、587 用 STARTTLS）"
+    return ""
 
 
 def send_webhook(url: str, secret: str | None, payload: dict) -> None:

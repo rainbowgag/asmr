@@ -130,12 +130,16 @@ function Mail() {
         <${Field} label="端口" hint="465 = SSL，587 = STARTTLS"><input type="number" value=${v.port} onInput=${(e) => setV({ ...v, port: +e.target.value })} /><//>
         <${Field} label="加密方式"><select value=${v.security} onChange=${(e) => setV({ ...v, security: e.target.value, port: e.target.value === 'ssl' ? 465 : 587 })}>
           <option value="ssl">SSL/TLS</option><option value="starttls">STARTTLS</option></select><//>
-        <${Field} label="用户名"><input value=${v.username} name="smtp_username" onInput=${(e) => setV({ ...v, username: e.target.value })} autocomplete="email" /><//>
-        <${Field} label="密码 / 邮箱授权码" hint=${v.password_set ? `已设置 ${v.password_masked}` : ''}><input type="password" value=${pwd} onInput=${(e) => setPwd(e.target.value)} name="smtp_app_password" placeholder=${v.password_set ? '留空保持不变' : '应用专用密码 / 授权码'} autocomplete="new-password" /><//>
+        <${Field} label="用户名" hint="一般是完整的邮箱地址"><input value=${v.username} name="smtp-account-address" onInput=${(e) => setV({ ...v, username: e.target.value })}
+          autocomplete="off" data-lpignore="true" data-1p-ignore spellcheck="false" placeholder="name@gmail.com" /><//>
+        <${Field} label="密码 / 邮箱授权码" hint=${v.password_set ? `已设置 ${v.password_masked}` : '不是邮箱登录密码：Gmail 用“应用专用密码”，QQ/163 用“授权码”'}><input type="text" class="secret-text" value=${pwd} onInput=${(e) => setPwd(e.target.value)}
+          name="smtp-app-password" placeholder=${v.password_set ? '留空保持不变' : '应用专用密码 / 授权码'} autocomplete="off" data-lpignore="true" data-1p-ignore spellcheck="false" /><//>
         <${Field} label="超时（秒）"><input type="number" value=${v.timeout_s} onInput=${(e) => setV({ ...v, timeout_s: +e.target.value })} /><//>
         <${Field} label="发件地址"><input value=${v.from_addr} onInput=${(e) => setV({ ...v, from_addr: e.target.value })} /><//>
         <${Field} label="显示名"><input value=${v.from_name} onInput=${(e) => setV({ ...v, from_name: e.target.value })} /><//>
       </div>
+      ${/gmail|googlemail/i.test(v.host || '') && !/@/.test(v.username || '') && html`<div class="notice warn">Gmail 的用户名必须是完整邮箱地址（例如 ${v.from_addr || 'name@gmail.com'}），密码填 Google 账号里生成的 16 位“应用专用密码”（需要先开启两步验证：Google 账号 → 安全性 → 两步验证 → 应用专用密码）。</div>`}
+      ${/smtp\.google\.com/i.test(v.host || '') && html`<div class="notice warn">smtp.google.com 是 Google Workspace 的中继服务器，个人 Gmail 请填 smtp.gmail.com。</div>`}
       <${Field} label="收件人"><${TagInput} value=${v.recipients} onChange=${(x) => setV({ ...v, recipients: x })} placeholder="name@example.com" /><//>
       <div class="row"><${Btn} kind="primary" onClick=${save}>保存<//><${Btn} onClick=${doTest}>保存并发送测试邮件<//></div>
       ${test && html`<div class=${'notice ' + (test.ok ? 'ok' : 'err')} style="margin-top:10px">${test.msg}${test.ok ? '（SMTP 已接受；请同时检查垃圾邮件文件夹）' : ''}</div>`}

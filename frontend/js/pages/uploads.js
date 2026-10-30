@@ -285,7 +285,7 @@ function SettingsCard({ data, onSaved }) {
       content_tags_ja: v.content_tags_ja, content_tags_en: v.content_tags_en, description: v.description,
       min_total_seconds: +v.min_total_seconds || 30, delete_after_publish: !!v.delete_after_publish,
       template_id: v.template_id ? +v.template_id : null,
-      per_day: +v.per_day || 1, privacy: v.privacy,
+      per_day: +v.per_day || 1, privacy: v.privacy, remove_speech: !!v.remove_speech,
       publish_slots: (v.publish_slots || []).filter((x) => HHMM.test(x)).length ? v.publish_slots.filter((x) => HHMM.test(x)) : ['20:00'],
     });
     setDirty(false); onSaved(r); toast('已保存', 'ok');
@@ -301,6 +301,8 @@ function SettingsCard({ data, onSaved }) {
       <${Field} label="每天发布时间" hint="定时公开时按这些时间点排期"><${TagInput} value=${v.publish_slots} onChange=${(x) => set('publish_slots', x)} placeholder="HH:MM 回车" /><//>
       <${Field} label="发布方式"><select value=${v.privacy} onChange=${(e) => set('privacy', e.target.value)}>
         ${Object.entries(PRIVACY).map(([k, l]) => html`<option value=${k}>${l}</option>`)}</select><//>
+      <${Field} label="去人声剪辑" hint=${v.remove_speech ? '发布时先检测讲话，只保留没人讲话的部分' : '保留讲话，整段发布'}>
+        <${Switch} checked=${v.remove_speech} onChange=${(x) => set('remove_speech', x)} label=${v.remove_speech ? '剪掉讲话的部分' : '保留讲话'} /><//>
     </div>
     <div class="fields-2">
       <${Field} label="内容标签（日文，AI 标题用）"><${TagInput} value=${v.content_tags_ja} onChange=${(x) => set('content_tags_ja', x)} /><//>

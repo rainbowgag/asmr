@@ -395,3 +395,23 @@ def test_library_shorts(up_world, tmp_path):
         with session_scope() as db:
             settings_store.put(db, "auto_run", False)
             settings_store.replace(db, "library_shorts", {"enabled": False})
+
+
+def test_mail_error_explains_login_problems(monkeypatch):
+    """Gmail closing the connection after a bad login gets a readable reason."""
+    import smtplib
+    from app.notify import mailer
+
+    class Closing:
+        def __init__(self, *a, **kw): pass
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def login(self, *a): raise smtplib.SMTPServerDisconnected("Connection unexpectedly closed")
+    monkeypatch.setattr(mailer.smtplib, "SMTP_SSL", Closing)
+    cfg = {"host": "smtp.gmail.com", "port": 465, "security": "ssl", "from_addr": "a@gmail.com"}
+    with pytest.raises(mailer.MailError) as e:
+        mailer.send_mail({**cfg, "username": "qiushui"}, "x", ["b@example.com"], "s", "b")
+    assert "不是完整邮箱地址" in str(e.value) and "应用专用密码" in str(e.value)
+    with pytest.raises(mailer.MailError) as e:
+        mailer.send_mail({**cfg, "username": "a@gmail.com"}, "x", ["b@example.com"], "s", "b")
+    assert "用户名或密码不被接受" in str(e.value)
