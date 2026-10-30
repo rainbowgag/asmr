@@ -43,7 +43,14 @@ def _overview(db: Session) -> dict:
         up = (j.config_snapshot or {}).get("upload") or {}
         items.append({**ser.job(j, "本地上传", cn.get(j.channel_id, "")), "filename": up.get("filename", ""),
                       "use_template": bool(up.get("use_template")), "remove_speech": bool(up.get("remove_speech"))})
-    return {"settings": cfg, "channels": channels, "templates": templates, "items": items}
+    ch = U.effective_channel(db)
+    return {"settings": cfg, "channels": channels, "templates": templates, "items": items,
+            "effective_channel_id": ch.id if ch is not None and ch.enabled else None,
+            "channel_auto": bool(ch is not None and not cfg.get("channel_id")),
+            "channel_mode": ch.publish_mode if ch is not None else None,
+            "auto_publication": bool(settings_store.get(db, "auto_publication")),
+            "ai_ready": bool(settings_store.get(db, "ai_text").get("enabled")
+                             and settings_store.get_secret(db, "ai_text_key"))}
 
 
 @router.get("")

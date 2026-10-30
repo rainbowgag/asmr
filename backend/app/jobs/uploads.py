@@ -35,7 +35,8 @@ def upload_source(db: Session) -> LiveSource:
         src = LiveSource(platform=UPLOAD_PLATFORM, room_id=UPLOAD_ROOM, url="local://upload", display_name="本地上传",
                          adapter="upload", enabled=False, state="OFFLINE")
         db.add(src)
-    src.channel_id = cfg.get("channel_id")
+    ch = effective_channel(db)
+    src.channel_id = ch.id if ch is not None else None
     src.content_tags_ja = list(cfg.get("content_tags_ja") or [])
     src.content_tags_en = list(cfg.get("content_tags_en") or [])
     src.description = cfg.get("description") or ""
@@ -43,10 +44,20 @@ def upload_source(db: Session) -> LiveSource:
     return src
 
 
+def effective_channel(db: Session) -> Channel | None:
+    """The channel uploads go to: the one chosen on the upload page, or -- when none is
+    chosen -- the only enabled, authorised channel (the common single-channel setup)."""
+    cfg = settings_store.get(db, "uploads")
+    if cfg.get("channel_id"):
+        return db.get(Channel, cfg["channel_id"])
+    usable = db.scalars(select(Channel).where(Channel.enabled.is_(True), Channel.auth_status == "ok")).all()
+    return usable[0] if len(usable) == 1 else None
+
+
 def check_target(db: Session, use_template: bool, template_id: int | None) -> tuple[Channel, int | None]:
     """Channel and template version an upload would be published with."""
     cfg = settings_store.get(db, "uploads")
-    ch = db.get(Channel, cfg.get("channel_id")) if cfg.get("channel_id") else None
+    ch = effective_channel(db)
     if ch is None or not ch.enabled:
         raise UploadError("请先在“本地上传”页面选择发布频道（频道需已授权并启用）")
     if not use_template:
