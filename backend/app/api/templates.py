@@ -190,6 +190,7 @@ class TemplateIn(BaseModel):
     name: str = Field(min_length=1, max_length=128)
     spec: dict | None = None
     orientation: str = Field("landscape", pattern="^(landscape|portrait)$")   # portrait = Shorts
+    upload_id: int | None = None       # size the template for this library video
 
 
 class VersionIn(BaseModel):
@@ -233,7 +234,14 @@ def list_templates(db: Session = Depends(get_db), u: User = Depends(current_user
 
 @router.post("/templates")
 def create_template(body: TemplateIn, db: Session = Depends(get_db), u: User = Depends(current_user)):
-    spec = _validate_spec(db, body.spec or default_template(portrait=body.orientation == "portrait"))
+    base = None
+    if body.upload_id and not body.spec:
+        mf = db.scalar(select(MediaFile).where(MediaFile.session_id == body.upload_id, MediaFile.status == "ok").limit(1))
+        if mf is None or not mf.width or not mf.height:
+            raise APIError(404, "no_media", "这个视频还在检查中或文件不存在")
+        # a landscape video gets a landscape canvas, a portrait one a portrait (Shorts) canvas
+        base = default_template(mf.width, mf.height, portrait=mf.height > mf.width)
+    spec = _validate_spec(db, body.spec or base or default_template(portrait=body.orientation == "portrait"))
     t = Template(name=body.name)
     db.add(t)
     db.flush()

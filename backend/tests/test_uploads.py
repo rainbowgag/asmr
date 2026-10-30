@@ -227,7 +227,8 @@ def test_upload_api(up_world, client, tmp_path):
     res = {x["id"]: x for x in r.json()["results"]}
     assert res[sid]["ok"] and not res[999999]["ok"] and r.json()["queued"] == 1
     from app.db import session_scope
-    from app.models import Job
+    from app.jobs import uploads as U
+    from app.models import Job, MediaFile
     with session_scope() as db:
         snap = db.get(Job, res[sid]["job_id"]).config_snapshot["upload"]
         assert snap["title"] == "夜のタッピング" and snap["privacy"] == "private" and snap["per_day"] == 3
@@ -235,6 +236,24 @@ def test_upload_api(up_world, client, tmp_path):
     assert again["queued"] == 0                       # already queued
     item = next(i for i in again["items"] if i["id"] == sid)
     assert item["state"] == "publishing" and item["publish"]["privacy"] == "private"
+    # "做模板": a new template sized for this (portrait 540x960) video
+    r = client.post("/api/v1/templates", json={"name": "from upload", "upload_id": sid})
+    assert r.status_code == 200, r.text
+    spec = r.json()["spec"]
+    assert (spec["canvas"]["width"], spec["canvas"]["height"]) == (1080, 1920)
+    assert (spec["video"]["source_width"], spec["video"]["source_height"]) == (540, 960)
+    # a template made for a landscape frame is refused before anything is queued
+    from app.core.template_schema import default_template
+    land = client.post("/api/v1/templates", json={"name": "landscape", "spec": default_template(1920, 1080)}).json()
+    with session_scope() as db:
+        other = U.add_library_item(db, Path(up_world["talky"]), 40 * 1_000_000, "x.ts")
+        mf = db.scalars(select(MediaFile).where(MediaFile.session_id == other.id)).one()
+        mf.status, mf.width, mf.height = "ok", 540, 960
+        oid = other.id
+    r = client.post("/api/v1/uploads/publish", json={**body, "ids": [oid], "channel_id": up_world["channel"],
+                                                      "use_template": True, "template_id": land["id"]})
+    bad = r.json()["results"][0]
+    assert not bad["ok"] and "画面比例不同" in bad["error"], bad
     r = client.post(f"/api/v1/uploads/{sid}/cancel")
     assert r.status_code == 200 and next(i for i in r.json()["items"] if i["id"] == sid)["state"] == "idle"
     with session_scope() as db:

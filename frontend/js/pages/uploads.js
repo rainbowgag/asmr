@@ -1,4 +1,4 @@
-import { html, useState, useEffect, useRef, post, put, del, Btn, Badge, jobState, Field, Modal, Switch, TagInput, useApi, useInterval, fmtTime, fmtAgo, fmtBytes, fmtDur, toast, toastErr, uploadWithProgress } from '../lib.js';
+import { html, useState, useEffect, useRef, post, put, del, Btn, Badge, jobState, Field, Modal, Switch, TagInput, useApi, useInterval, fmtTime, fmtAgo, fmtBytes, fmtDur, toast, toastErr, uploadWithProgress, go } from '../lib.js';
 
 const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
 const ITEM_STATE = {
@@ -131,11 +131,31 @@ function PublishDialog({ data, ids, onClose, onDone }) {
   <//>`;
 }
 
+// ------------------------------------------------------- make a template ---
+function TemplateFor({ item, templates, onClose }) {
+  const land = (item.width || 16) >= (item.height || 9);
+  const fits = (t) => t.width && t.height && (t.width >= t.height) === land;
+  const [tid, setTid] = useState((templates.find(fits) || {}).id || '');
+  const createNew = async () => {
+    const t = await post('/templates', { name: (item.filename || '新模板').replace(/\.[^.]+$/, '').slice(0, 60), upload_id: item.id });
+    go(`templates/${t.id}?upload=${item.id}`);
+  };
+  return html`<${Modal} title="用这个视频做模板" onClose=${onClose}>
+    <p class="small muted" style="margin-top:0">素材画面 ${item.width}×${item.height}（${land ? '横屏' : '竖屏'}）。模板会按这个画面对齐；套用到其他视频时，画面比例需要一致。</p>
+    <div class="row" style="gap:8px;margin-bottom:12px"><${Btn} kind="primary" onClick=${createNew}>新建模板（${land ? '横屏 1920×1080' : '竖屏 1080×1920'}，按这个视频）<//></div>
+    ${templates.length > 0 && html`<div class="row" style="gap:8px;align-items:center">或在现有模板里调整：
+      <select value=${tid} onChange=${(e) => setTid(e.target.value)} style="max-width:240px">
+        ${templates.map((t) => html`<option value=${t.id}>${t.name}${t.width ? `（${t.width}×${t.height}）` : ''}</option>`)}</select>
+      <${Btn} disabled=${!tid} onClick=${() => go(`templates/${tid}?upload=${item.id}`)}>打开<//></div>`}
+  <//>`;
+}
+
 // ------------------------------------------------------------------ library ---
 function Library({ data, reload, setData }) {
   const [sel, setSel] = useState(new Set());
   const [filter, setFilter] = useState('all');
   const [dialog, setDialog] = useState(null);
+  const [tplFor, setTplFor] = useState(null);
   const isDone = (x) => x.state === 'published' || x.state === 'uploaded_private';
   const match = (x) => filter === 'all' || (filter === 'done' ? isDone(x) : x.state === filter);
   const items = data.items.filter(match);
@@ -147,7 +167,6 @@ function Library({ data, reload, setData }) {
     idle: data.items.filter((x) => x.state === 'idle').length, publishing: data.items.filter((x) => x.state === 'publishing').length,
     done: data.items.filter(isDone).length, problem: data.items.filter((x) => x.state === 'problem').length,
   };
-  const tplLink = (id) => (data.templates.length ? `#/templates/${data.templates[0].id}?upload=${id}` : '#/templates');
   const cancel = async (x) => { if (!confirm(`取消发布「${x.filename}」？视频会留在素材库里。`)) return; setData(await post(`/uploads/${x.id}/cancel`)); toast('已取消发布', 'ok'); };
   const remove = async (list) => {
     if (!confirm(list.length === 1 ? `删除「${list[0].filename}」？视频文件会一起删除。` : `删除选中的 ${list.length} 个视频？视频文件会一起删除。`)) return;
@@ -179,9 +198,10 @@ function Library({ data, reload, setData }) {
         <td style="white-space:nowrap">
           ${x.state === 'idle' && html`<${Btn} sm kind="primary" onClick=${() => setDialog([x.id])}>发布<//>`}
           ${x.state === 'publishing' && !x.job?.video_id && html`<${Btn} sm onClick=${() => cancel(x)}>取消发布<//>`}
-          ${x.file_ok && html`<a class="btn sm ghost" href=${tplLink(x.id)} title="在模板编辑器里用这个视频对齐画面">做模板</a>`}
+          ${x.file_ok && html`<${Btn} sm kind="ghost" onClick=${() => setTplFor(x)}>做模板<//>`}
           ${x.state !== 'publishing' && html`<${Btn} sm kind="ghost" onClick=${() => remove([x])}>${x.file_deleted ? '移除记录' : '删除'}<//>`}</td>
       </tr>`)}</tbody></table></div>`}
+    ${tplFor && html`<${TemplateFor} item=${tplFor} templates=${data.templates} onClose=${() => setTplFor(null)} />`}
     ${dialog && html`<${PublishDialog} data=${data} ids=${dialog} onClose=${() => setDialog(null)} onDone=${() => { setSel(new Set()); reload(); }} />`}
   </div>`;
 }

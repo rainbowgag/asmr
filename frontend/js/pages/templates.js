@@ -150,6 +150,18 @@ export function TemplateEditor({ id, query = {} }) {
     const f = (e) => { if (dirty) { e.preventDefault(); e.returnValue = ''; } };
     window.addEventListener('beforeunload', f); return () => window.removeEventListener('beforeunload', f);
   }, [dirty]);
+  // opened from the library ("做模板"): the template follows that video's frame
+  const adoptRef = useRef(null);
+  const adopted = useRef('');
+  useEffect(() => {
+    if (!query.upload || !frame || !spec || !adoptRef.current) return;
+    if (frame.w === spec.video.source_width && frame.h === spec.video.source_height) return;
+    const key = `${query.upload}:${frame.w}x${frame.h}`;
+    if (adopted.current === key) return;
+    adopted.current = key;
+    adoptRef.current();
+    toast(`已按素材画面 ${frame.w}×${frame.h} 调整视频框，确认后点“保存新版本”`, 'ok');
+  }, [frame, spec, assets.data]);
 
   if (!spec || !assets.data) return html`<div class="muted">加载中…</div>`;
   const W = spec.canvas.width, H = spec.canvas.height;
@@ -241,11 +253,15 @@ export function TemplateEditor({ id, query = {} }) {
       const k = fw / ow; const c = n.video.crop_source_px;
       n.video.crop_source_px = { x: r1(c.x * k), y: r1(c.y * k), w: r1(c.w * k), h: r1(c.h * k) };
     } else {
+      // different shape: show the whole new frame, as large as fits on the canvas, centred
+      const k = Math.min(W / fw, H / fh);
       n.video.crop_source_px = { x: 0, y: 0, w: fw, h: fh };
-      n.video.height = H; n.video.width = r1(H * fw / fh); n.video.x = r1((W - n.video.width) / 2); n.video.y = 0;
+      n.video.width = r1(fw * k); n.video.height = r1(fh * k);
+      n.video.x = r1((W - n.video.width) / 2); n.video.y = r1((H - n.video.height) / 2);
     }
     n.video.source_width = fw; n.video.source_height = fh;
   });
+  adoptRef.current = adoptFrameSize;
 
   const save = async () => {
     setErr('');

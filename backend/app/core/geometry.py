@@ -76,7 +76,7 @@ def migrate_crop(crop: Rect, tpl_src_w: int, tpl_src_h: int, src_w: int, src_h: 
     a2 = src_w / src_h
     if abs(a1 - a2) / a1 > tolerance:
         raise LayoutError(
-            f"source aspect changed from {tpl_src_w}x{tpl_src_h} to {src_w}x{src_h}; re-check the crop"
+            f"模板是按 {tpl_src_w}×{tpl_src_h} 的画面做的，这个素材是 {src_w}×{src_h}，画面比例不同，需要按新画面重新调整模板"
         )
     sx, sy = src_w / tpl_src_w, src_h / tpl_src_h
     return Rect(crop.x * sx, crop.y * sy, crop.w * sx, crop.h * sy)

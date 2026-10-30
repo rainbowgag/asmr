@@ -17,8 +17,10 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .. import settings_store
+from ..core.geometry import LayoutError, resolve_layout
 from ..db import utcnow
-from ..models import Channel, Job, LiveSource, MediaFile, Publication, RangeReservation, RecordingSession, Template
+from ..models import (Channel, Job, LiveSource, MediaFile, Publication, RangeReservation, RecordingSession, Template,
+                      TemplateVersion)
 from . import states as S
 
 UPLOAD_PLATFORM = "upload"
@@ -126,6 +128,12 @@ def publish_item(db: Session, sess: RecordingSession, opts: dict) -> Job:
         raise UploadError("视频文件不存在或无法读取")
     use_template, remove_speech = bool(opts.get("use_template")), bool(opts.get("remove_speech"))
     ch, tv_id = check_target(db, use_template, opts.get("template_id"), opts.get("channel_id"))
+    if tv_id and mf.width and mf.height:
+        # refuse now rather than fail at render time with a template made for another frame shape
+        try:
+            resolve_layout(db.get(TemplateVersion, tv_id).spec, mf.width, mf.height)
+        except LayoutError as e:
+            raise UploadError(f"{e}：请在素材库点这个视频的“做模板”调整模板（或新建一个）后再发布")
     privacy = opts.get("privacy") if opts.get("privacy") in PRIVACY else "scheduled"
     if remove_speech and mf.vad_status == "skipped":
         mf.vad_status = "pending"          # the media worker analyses it now

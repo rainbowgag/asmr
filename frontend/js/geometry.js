@@ -11,7 +11,7 @@ export function migrateCrop(crop, tplW, tplH, srcW, srcH, tolerance = 0.01) {
   if (tplW === srcW && tplH === srcH) return crop;
   const a1 = tplW / tplH, a2 = srcW / srcH;
   if (Math.abs(a1 - a2) / a1 > tolerance) {
-    throw new LayoutError(`source aspect changed from ${tplW}x${tplH} to ${srcW}x${srcH}; re-check the crop`);
+    throw new LayoutError(`模板是按 ${tplW}×${tplH} 的画面做的，这个素材是 ${srcW}×${srcH}，画面比例不同，需要按新画面重新调整模板`);
   }
   const sx = srcW / tplW, sy = srcH / tplH;
   return { x: crop.x * sx, y: crop.y * sy, w: crop.w * sx, h: crop.h * sy };
