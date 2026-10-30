@@ -74,3 +74,13 @@ def test_remote_browser_oauth_link(client):
     assert cb.status_code == 302 and "oauth=denied" in cb.headers["location"]
     assert client.get(f"/api/v1/oauth/youtube/link-status?state={state}").json()["pending"] is False
     assert client.post("/api/v1/oauth/youtube/link", headers={"X-CSRF-Token": "nope"}).status_code == 403
+
+
+def test_index_loads_versioned_static(client):
+    """After an update browsers must fetch the new JS, not reuse cached modules."""
+    from app.version import __version__
+    r = client.get("/")
+    assert r.status_code == 200 and f'"/static/v{__version__}/js/app.js"' in r.text
+    js = client.get(f"/static/v{__version__}/js/app.js")
+    assert js.status_code == 200 and js.headers["cache-control"] == "no-cache"
+    assert client.get("/static/js/app.js").status_code == 200        # old path keeps working

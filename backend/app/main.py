@@ -5,7 +5,7 @@ from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from .api import auth, channels, douyin, jobs, public, settings as settings_api, sources, system, templates, uploads
@@ -13,6 +13,7 @@ from .api.deps import (APIError, api_error_handler, http_error_handler, request_
                        validation_error_handler)
 from .config import get_settings
 from .security import _fernet
+from .version import __version__
 
 log = logging.getLogger("web")
 
@@ -39,6 +40,10 @@ def create_app() -> FastAPI:
         resp.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
         if request.url.path.startswith("/api/"):
             resp.headers.setdefault("Cache-Control", "no-store")
+        elif request.url.path.startswith("/static/"):
+            # revalidate (cheap 304 via ETag) so a one-click update is visible at once,
+            # instead of browsers keeping the old JS modules from heuristic caching
+            resp.headers["Cache-Control"] = "no-cache"
         return resp
 
     app.add_exception_handler(APIError, api_error_handler)
@@ -52,11 +57,17 @@ def create_app() -> FastAPI:
 
     static = s.static_dir
     if static.exists():
+        # The app is loaded from a per-release path, so after an update every browser
+        # fetches the new JS modules instead of reusing cached ones (module imports are
+        # relative, so the whole tree follows the versioned prefix).
+        vpath = f"/static/v{__version__}"
+        app.mount(vpath, StaticFiles(directory=static), name="static_versioned")
         app.mount("/static", StaticFiles(directory=static), name="static")
+        index_html = (static / "index.html").read_text(encoding="utf-8").replace('"/static/', f'"{vpath}/')
 
         @app.get("/", include_in_schema=False)
         def index():
-            return FileResponse(static / "index.html", headers={"Cache-Control": "no-cache"})
+            return HTMLResponse(index_html, headers={"Cache-Control": "no-cache"})
 
     @app.api_route("/api/{rest:path}", methods=["GET", "POST", "PUT", "DELETE", "PATCH"], include_in_schema=False)
     def api_404(rest: str, request: Request):
