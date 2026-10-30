@@ -336,3 +336,62 @@ def test_mail_names_the_server(monkeypatch):
     host = s.public_base_url.split("://")[1].split(":")[0].split("/")[0]
     assert sent[0]["Subject"].startswith(f"[user7@{host}] [ASMR系统]")
     assert f"服务器：user7@{host}" in sent[0].get_content()
+
+
+def test_library_shorts(up_world, tmp_path):
+    """Daily Shorts cut from library videos: a quiet clip, rendered on a portrait template."""
+    from app import settings_store
+    from app.core import intervals as iv
+    from app.core.template_schema import default_template
+    from app.db import session_scope
+    from app.jobs import handlers as H
+    from app.jobs import states as S
+    from app.jobs import uploads as U
+    from app.media.ffmpeg import ffprobe
+    from app.models import Job, MediaFile, SpeechInterval, Template, TemplateVersion
+    from app.services import scheduler
+    clip = make_broadcast(tmp_path / "lib_short.ts", 40, speech_at=[15])
+    with session_scope() as db:
+        sess = U.add_library_item(db, clip, ffprobe(clip).duration_us, "lib_short.ts")
+        tpl = Template(name="Shorts 竖屏")
+        db.add(tpl)
+        db.flush()
+        tv = TemplateVersion(template_id=tpl.id, version=1, spec=default_template(540, 960, portrait=True))
+        db.add(tv)
+        db.flush()
+        tpl.current_version_id = tv.id
+        settings_store.put(db, "auto_run", True)
+        settings_store.replace(db, "library_shorts", {"enabled": True, "per_day": 1, "clip_seconds": 6,
+                                                      "template_id": tpl.id, "channel_id": up_world["channel"],
+                                                      "publish_slots": ["12:00"], "remove_speech": True})
+        sid = sess.id
+    _run_media()                                     # probe -> ok (speech detection not needed yet)
+    try:
+        assert scheduler.create_library_short_jobs() == 1
+        assert scheduler.create_library_short_jobs() == 0          # one per day (per_day=1)
+        with session_scope() as db:
+            mf = db.scalars(select(MediaFile).where(MediaFile.session_id == sid)).one()
+            assert mf.vad_status == "pending"                      # queued for speech detection
+            jid = db.scalars(select(Job).where(Job.kind == "short", Job.source_id == mf.source_id)
+                             .order_by(Job.id.desc())).first().id
+        _run_media()
+        _drain("planner", H.handlers_for("planner"))
+        with session_scope() as db:
+            job = db.get(Job, jid)
+            assert job.stage == S.RENDERING, (job.stage, job.hold, job.error_message)
+            p = job.output["plan"]["pieces"][0]
+            assert p["end_us"] - p["start_us"] == 6 * US
+            speech = [(s.start_us, s.end_us) for s in db.scalars(
+                select(SpeechInterval).where(SpeechInterval.session_id == p["session_id"]))]
+            assert not iv.intersect([(p["start_us"], p["end_us"])], speech)
+        _drain("render", H.handlers_for("render"))
+        with session_scope() as db:
+            job = db.get(Job, jid)
+            assert job.stage == S.GENERATING, (job.stage, job.hold, job.error_message)
+            info = ffprobe(job.output["final"]["path"])
+            assert (info.width, info.height) == (1080, 1920)
+            job.hold = S.CANCELED
+    finally:
+        with session_scope() as db:
+            settings_store.put(db, "auto_run", False)
+            settings_store.replace(db, "library_shorts", {"enabled": False})

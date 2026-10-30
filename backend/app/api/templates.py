@@ -191,6 +191,7 @@ class TemplateIn(BaseModel):
     spec: dict | None = None
     orientation: str = Field("landscape", pattern="^(landscape|portrait)$")   # portrait = Shorts
     upload_id: int | None = None       # size the template for this library video
+    shorts: bool = False               # with upload_id: a portrait Shorts template for that video
 
 
 class VersionIn(BaseModel):
@@ -239,8 +240,9 @@ def create_template(body: TemplateIn, db: Session = Depends(get_db), u: User = D
         mf = db.scalar(select(MediaFile).where(MediaFile.session_id == body.upload_id, MediaFile.status == "ok").limit(1))
         if mf is None or not mf.width or not mf.height:
             raise APIError(404, "no_media", "这个视频还在检查中或文件不存在")
-        # a landscape video gets a landscape canvas, a portrait one a portrait (Shorts) canvas
-        base = default_template(mf.width, mf.height, portrait=mf.height > mf.width)
+        # a landscape video gets a landscape canvas, a portrait one a portrait (Shorts) canvas;
+        # a Shorts template is always portrait (a landscape frame fills its height, the sides are cut)
+        base = default_template(mf.width, mf.height, portrait=body.shorts or mf.height > mf.width)
     spec = _validate_spec(db, body.spec or base or default_template(portrait=body.orientation == "portrait"))
     t = Template(name=body.name)
     db.add(t)
@@ -252,7 +254,10 @@ def create_template(body: TemplateIn, db: Session = Depends(get_db), u: User = D
     if body.upload_id and base is not None:
         # made for this library video: it is published with this template from now on
         sess = db.get(RecordingSession, body.upload_id)
-        if sess is not None and sess.is_upload:
+        if body.shorts:
+            if not settings_store.get(db, "library_shorts").get("template_id"):
+                settings_store.put(db, "library_shorts", {"template_id": t.id})
+        elif sess is not None and sess.is_upload:
             sess.upload_template_id = t.id
     audit(db, u, "template", t.id, "create", {"name": body.name})
     db.commit()
@@ -296,6 +301,8 @@ def delete_template(tid: int, db: Session = Depends(get_db), u: User = Depends(c
         raise APIError(409, "in_use", f"直播源「{names}」正在使用这个模板，请先给它换一个模板再删除")
     if settings_store.get(db, "uploads").get("template_id") == tid:
         raise APIError(409, "in_use", "“本地上传”正在使用这个模板，请先在本地上传页面换一个模板再删除")
+    if settings_store.get(db, "library_shorts").get("template_id") == tid:
+        raise APIError(409, "in_use", "“本地视频自动做 Shorts”正在使用这个模板，请先在本地上传页面换一个模板再删除")
     t.archived = True
     audit(db, u, "template", tid, "delete", {"name": t.name})
     db.commit()

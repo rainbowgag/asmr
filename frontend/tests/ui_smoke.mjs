@@ -167,7 +167,9 @@ const routes = {
       { id: 5, filename: '夜.mp4', created_at: now, duration_s: 600, width: 1080, height: 1920, size: 1e8, file_ok: true, file_deleted: false, state: 'idle', job: null, publish: null, attempts: 0, template_id: null, template_name: 'T', template_source: 'default' },
       { id: 6, filename: '朝.mp4', created_at: now, duration_s: 60, width: 1920, height: 1080, size: 1e7, file_ok: true, file_deleted: false, state: 'publishing',
         job: { ...job, kind: 'upload' }, publish: { use_template: true, remove_speech: true, privacy: 'scheduled', per_day: 1, publish_slots: ['20:00'] }, attempts: 1 }],
-    effective_channel_id: 1, channel_auto: false, channel_mode: 'public', auto_publication: false, ai_ready: false, default_template: { id: 1, name: 'T' } },
+    effective_channel_id: 1, channel_auto: false, channel_mode: 'public', auto_publication: false, ai_ready: false, default_template: { id: 1, name: 'T' }, auto_run: false,
+    library_shorts: { enabled: true, per_day: 2, clip_seconds: 18, template_id: null, channel_id: null, publish_slots: ['12:00'], remove_speech: true },
+    library_shorts_jobs: [{ ...job, kind: 'short' }] },
   '/system/update': { current: '2.3.0', latest: { ok: true, version: '2.4.0', date: '2026-11-01', notes: '新功能', mirror: 'https://m.example' },
     update_available: true, requested: false, status: { state: 'done', from: '2.2', to: '2.3.0', at: now, message: 'ok' }, log: ['line'],
     updater_ok: true, mirrors: ['https://m.example', 'https://b.example'] },
@@ -188,7 +190,7 @@ await import('../js/app.js');
 await tick(100);
 const pages = ['dashboard', 'sources', 'sources/1', 'templates', 'templates/1', 'jobs/7', 'ai', 'channels?oauth=ok', 'alerts',
   'system/production', 'system/storage', 'system/mail', 'system/diagnostics', 'system/audit', 'system/account', 'uploads', 'system/update'];
-const expect = { uploads: '本地素材库', 'system/update': '一键更新到 v2.4.0', dashboard: 'YouTube Shorts', sources: '添加直播源', 'sources/1': '录制连接', templates: '新建模板', 'templates/1': '贴纸库',
+const expect = { uploads: '本地视频自动做 Shorts', 'system/update': '一键更新到 v2.4.0', dashboard: 'YouTube Shorts', sources: '添加直播源', 'sources/1': '录制连接', templates: '新建模板', 'templates/1': '贴纸库',
   'jobs/7': '选段清单', ai: '标题规则', 'channels?oauth=ok': '应用隐私权政策链接', alerts: '异常中心', 'system/production': '语音检测', 'system/storage': '磁盘保护',
   'system/mail': 'SMTP 设置', 'system/diagnostics': '基准', 'system/audit': '操作记录', 'system/account': '修改管理员密码' };
 let failed = 0;

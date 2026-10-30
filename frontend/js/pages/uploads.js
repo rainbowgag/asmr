@@ -153,9 +153,15 @@ function TemplateFor({ item, templates, onClose }) {
     const t = await post('/templates', { name: (item.filename || '新模板').replace(/\.[^.]+$/, '').slice(0, 60), upload_id: item.id });
     go(`templates/${t.id}?upload=${item.id}`);
   };
+  const createShorts = async () => {
+    const t = await post('/templates', { name: `Shorts · ${(item.filename || '').replace(/\.[^.]+$/, '').slice(0, 50)}`, upload_id: item.id, shorts: true });
+    go(`templates/${t.id}?upload=${item.id}`);
+  };
   return html`<${Modal} title="用这个视频做模板" onClose=${onClose}>
     <p class="small muted" style="margin-top:0">素材画面 ${item.width}×${item.height}（${land ? '横屏' : '竖屏'}）。模板会按这个画面对齐；套用到其他视频时，画面比例需要一致。</p>
-    <div class="row" style="gap:8px;margin-bottom:12px"><${Btn} kind="primary" onClick=${createNew}>新建模板（${land ? '横屏 1920×1080' : '竖屏 1080×1920'}，按这个视频）<//></div>
+    <div class="row" style="gap:8px;margin-bottom:12px;flex-wrap:wrap"><${Btn} kind="primary" onClick=${createNew}>新建模板（${land ? '横屏 1920×1080' : '竖屏 1080×1920'}，按这个视频）<//>
+      ${land && html`<${Btn} onClick=${createShorts}>新建 Shorts 竖屏模板（按这个视频）<//>`}</div>
+    ${land && html`<p class="small muted" style="margin-top:-4px">Shorts 竖屏模板：横屏画面铺满竖屏高度、两边裁掉，可以在编辑器里拖动选取要保留的部分。用于“本地视频自动做 Shorts”。</p>`}
     ${templates.length > 0 && html`<div class="row" style="gap:8px;align-items:center">或在现有模板里调整：
       <select value=${tid} onChange=${(e) => setTid(e.target.value)} style="max-width:240px">
         ${templates.map((t) => html`<option value=${t.id}>${t.name}${t.width ? `（${t.width}×${t.height}）` : ''}</option>`)}</select>
@@ -228,6 +234,45 @@ function Library({ data, reload, setData }) {
   </div>`;
 }
 
+// ------------------------------------------------------------------ Shorts ---
+function ShortsCard({ data, onSaved }) {
+  const [v, setV] = useState(data.library_shorts);
+  const [dirty, setDirty] = useState(false);
+  useEffect(() => { if (!dirty) setV(data.library_shorts); }, [data.library_shorts]);
+  const set = (k, x) => { setV({ ...v, [k]: x }); setDirty(true); };
+  const portrait = data.templates.filter((t) => t.height > t.width);
+  const save = async () => {
+    const r = await put('/uploads/shorts', { ...v, per_day: +v.per_day || 1, clip_seconds: +v.clip_seconds || 18,
+      template_id: v.template_id ? +v.template_id : null, channel_id: v.channel_id ? +v.channel_id : null });
+    setDirty(false); onSaved(r); toast('已保存', 'ok');
+  };
+  return html`<div class="card"><h2>本地视频自动做 Shorts ${dirty && html`<span class="badge b-warn">未保存</span>`}
+      <span style="float:right"><${Switch} checked=${v.enabled} onChange=${(x) => set('enabled', x)} label=${v.enabled ? '已开启' : '已关闭'} /></span></h2>
+    <p class="small muted" style="margin-top:0">每天从素材库的视频里自动截取片段，套上竖屏模板做成 Shorts 发布；截过的片段不会重复使用。</p>
+    ${v.enabled && !data.auto_run && html`<div class="notice warn">仪表盘的“自动运行”还没打开：Shorts 不会自动生成。请到 <a href="#/dashboard">仪表盘</a> 打开它。</div>`}
+    ${v.enabled && !data.auto_publication && html`<div class="notice warn">“自动公开/定时公开”没打开：Shorts 会上传但保持私享。</div>`}
+    <div class="fields-3">
+      <${Field} label="每天几条"><input type="number" min="1" max="10" value=${v.per_day} onInput=${(e) => set('per_day', e.target.value)} /><//>
+      <${Field} label="每条秒数（不含片尾）" hint="5–60 秒"><input type="number" min="5" max="60" value=${v.clip_seconds} onInput=${(e) => set('clip_seconds', e.target.value)} /><//>
+      <${Field} label="每天发布时间"><${TagInput} value=${v.publish_slots} onChange=${(x) => set('publish_slots', x)} placeholder="HH:MM 回车" /><//>
+      <${Field} label="Shorts 模板（竖屏）" hint=${portrait.length ? '只会从画面比例和模板一致的视频里截取' : '还没有竖屏模板：在素材库点横屏视频的“做模板”→“新建 Shorts 竖屏模板”'}>
+        <select value=${v.template_id || ''} onChange=${(e) => set('template_id', e.target.value)}>
+          <option value="">— 选择模板 —</option>
+          ${[...portrait, ...data.templates.filter((t) => !(t.height > t.width))].map((t) => html`<option value=${t.id}>${t.name}${t.width ? `（${t.width}×${t.height}）` : ''}</option>`)}</select><//>
+      <${Field} label="发布到频道"><select value=${v.channel_id || ''} onChange=${(e) => set('channel_id', e.target.value)}>
+        <option value="">和本地视频相同</option>
+        ${data.channels.map((c) => html`<option value=${c.id}>${c.title || '频道 #' + c.id}</option>`)}</select><//>
+      <${Field} label="去人声" hint=${v.remove_speech ? '只截没人讲话的片段' : '任意片段都可以截'}>
+        <${Switch} checked=${v.remove_speech} onChange=${(x) => set('remove_speech', x)} label=${v.remove_speech ? '只用无人声片段' : '保留讲话'} /><//>
+    </div>
+    <div class="row"><span class="spacer" style="flex:1"></span><${Btn} kind="primary" disabled=${v.enabled && !v.template_id} onClick=${save}>保存<//></div>
+    ${data.library_shorts_jobs.length > 0 && html`<h3>最近的 Shorts</h3><table class="table small"><tbody>
+      ${data.library_shorts_jobs.map((j) => html`<tr><td><a href=${'#/jobs/' + j.id}>#${j.id}</a></td><td><${Badge} s=${jobState(j)} /></td>
+        <td style="max-width:360px">${j.title || (j.error_message ? html`<span class="err-text">${j.error_message.slice(0, 80)}</span>` : '—')}</td>
+        <td class="muted">${j.publish_at ? fmtTime(j.publish_at) : fmtAgo(j.updated_at)}</td></tr>`)}</tbody></table>`}
+  </div>`;
+}
+
 // ----------------------------------------------------------------- defaults ---
 function SettingsCard({ data, onSaved }) {
   const [v, setV] = useState(data.settings);
@@ -240,6 +285,8 @@ function SettingsCard({ data, onSaved }) {
       content_tags_ja: v.content_tags_ja, content_tags_en: v.content_tags_en, description: v.description,
       min_total_seconds: +v.min_total_seconds || 30, delete_after_publish: !!v.delete_after_publish,
       template_id: v.template_id ? +v.template_id : null,
+      per_day: +v.per_day || 1, privacy: v.privacy,
+      publish_slots: (v.publish_slots || []).filter((x) => HHMM.test(x)).length ? v.publish_slots.filter((x) => HHMM.test(x)) : ['20:00'],
     });
     setDirty(false); onSaved(r); toast('已保存', 'ok');
   };
@@ -248,6 +295,13 @@ function SettingsCard({ data, onSaved }) {
       <select value=${v.template_id || ''} onChange=${(e) => set('template_id', e.target.value)} style="max-width:320px">
         <option value="">— 不设置 —</option>
         ${data.templates.map((x) => html`<option value=${x.id}>${x.name}${x.width ? `（${x.width}×${x.height}）` : ''}</option>`)}</select><//>
+    <div class="fields-3">
+      <${Field} label="每天发布几条" hint="本地视频每天最多上传这么多条，其余顺延到第二天">
+        <input type="number" min="1" max="20" value=${v.per_day} onInput=${(e) => set('per_day', e.target.value)} /><//>
+      <${Field} label="每天发布时间" hint="定时公开时按这些时间点排期"><${TagInput} value=${v.publish_slots} onChange=${(x) => set('publish_slots', x)} placeholder="HH:MM 回车" /><//>
+      <${Field} label="发布方式"><select value=${v.privacy} onChange=${(e) => set('privacy', e.target.value)}>
+        ${Object.entries(PRIVACY).map(([k, l]) => html`<option value=${k}>${l}</option>`)}</select><//>
+    </div>
     <div class="fields-2">
       <${Field} label="内容标签（日文，AI 标题用）"><${TagInput} value=${v.content_tags_ja} onChange=${(x) => set('content_tags_ja', x)} /><//>
       <${Field} label="内容标签（英文）"><${TagInput} value=${v.content_tags_en} onChange=${(x) => set('content_tags_en', x)} /><//>
@@ -260,7 +314,7 @@ function SettingsCard({ data, onSaved }) {
         <${Switch} checked=${v.delete_after_publish} onChange=${(x) => set('delete_after_publish', x)} label="自动删除本地视频" /><//>
     </div>
     <div class="row"><span class="spacer" style="flex:1"></span><${Btn} kind="primary" onClick=${save}>保存<//></div>
-    <p class="muted small">频道、模板、发布方式、每天几点几个在“发布所选”时选择，勾选“记住这些选项”后下次会默认带上。</p>
+    <p class="muted small">这里是发布时的默认值；每次“发布所选”时还可以单独修改（勾选“记住这些选项”会更新这里）。</p>
   </div>`;
 }
 
@@ -275,5 +329,6 @@ export function Uploads() {
     ${!d.channels.length && html`<div class="notice warn">还没有授权 YouTube 频道。可以先上传视频进素材库；发布前请到 <a href="#/channels">频道</a> 页面授权。</div>`}
     <${UploadQueue} onUploaded=${() => ov.reload()} />
     <${Library} data=${d} reload=${() => ov.reload()} setData=${(x) => ov.setData(x)} />
+    <${ShortsCard} data=${d} onSaved=${(r) => ov.setData(r)} />
     <${SettingsCard} data=${d} onSaved=${(r) => ov.setData(r)} />`;
 }

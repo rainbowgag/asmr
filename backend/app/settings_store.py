@@ -182,6 +182,15 @@ DEFAULTS: dict[str, Any] = {
         "min_piece_seconds": 3,            # speech removal: shorter quiet gaps are dropped
         "min_total_seconds": 30,           # speech removal: refuse when less remains
     },
+    "library_shorts": {                    # Shorts cut automatically from local-library videos
+        "enabled": False,
+        "per_day": 2,
+        "clip_seconds": 18,
+        "template_id": None,               # a portrait (1080x1920) template
+        "channel_id": None,                # None: the upload page's channel
+        "publish_slots": ["12:00", "18:00"],
+        "remove_speech": True,             # only clips without talking
+    },
     "brand": {                             # public /home /privacy /terms pages (Google brand verification)
         "app_name": "",                    # empty: "ASMR Auto Publisher"
         "operator": "",                    # who runs the app (person / studio); empty: the app name

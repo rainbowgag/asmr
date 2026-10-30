@@ -89,7 +89,12 @@ def _overview(db: Session) -> dict:
                 for c in db.scalars(select(Channel).order_by(Channel.id))]
     ch = U.effective_channel(db)
     dt = U.default_template(db)
+    src = U.upload_source_id(db)
+    shorts = [ser.job(j) for j in db.scalars(select(Job).where(Job.source_id == src, Job.kind == "short")
+                                               .order_by(Job.id.desc()).limit(10))] if src else []
     return {"settings": cfg, "channels": channels, "templates": _templates(db), "items": _library(db),
+            "library_shorts": settings_store.get(db, "library_shorts"), "library_shorts_jobs": shorts,
+            "auto_run": bool(settings_store.get(db, "auto_run")),
             "default_template": {"id": dt.id, "name": dt.name} if dt else None,
             "effective_channel_id": ch.id if ch is not None and ch.enabled else None,
             "channel_auto": bool(ch is not None and not cfg.get("channel_id")),
@@ -213,6 +218,34 @@ def publish(body: PublishIn, db: Session = Depends(get_db), u: User = Depends(cu
     audit(db, u, "upload", ",".join(str(r["id"]) for r in results if r["ok"]), "publish", opts)
     db.commit()
     return {"results": results, "queued": sum(r["ok"] for r in results), **_overview(db)}
+
+
+class LibraryShortsIn(BaseModel):
+    enabled: bool = False
+    per_day: int = Field(2, ge=1, le=10)
+    clip_seconds: float = Field(18, ge=5, le=60)
+    template_id: int | None = None
+    channel_id: int | None = None
+    publish_slots: list[str] = ["12:00", "18:00"]
+    remove_speech: bool = True
+
+
+@router.put("/shorts")
+def set_library_shorts(body: LibraryShortsIn, db: Session = Depends(get_db), u: User = Depends(current_user)):
+    """Daily Shorts cut from library videos."""
+    if not body.publish_slots or any(not _HHMM.fullmatch(x) for x in body.publish_slots):
+        raise APIError(422, "invalid", "发布时间格式应为 HH:MM，至少填一个")
+    if body.template_id is not None and U.usable_template(db, body.template_id) is None:
+        raise APIError(422, "invalid", "模板不存在")
+    if body.channel_id is not None and db.get(Channel, body.channel_id) is None:
+        raise APIError(422, "invalid", "频道不存在")
+    if body.enabled and body.template_id is None:
+        raise APIError(422, "invalid", "请先选择 Shorts 模板（竖屏）")
+    value = {**body.model_dump(), "publish_slots": sorted(set(body.publish_slots))}
+    settings_store.replace(db, "library_shorts", value)
+    audit(db, u, "settings", "library_shorts", "update", value)
+    db.commit()
+    return _overview(db)
 
 
 class ItemTemplateIn(BaseModel):

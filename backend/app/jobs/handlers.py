@@ -63,19 +63,44 @@ def _cancel_check(hb):
 
 
 # ===================================================== WAITING_MATERIAL ===
+def _library_session_ok(db, job: Job):
+    """Library Shorts: only videos whose frame shape fits the Shorts template."""
+    spec = job_spec(db, job) if job.template_version_id else None
+    vw, vh = ((spec or {}).get("video") or {}).get("source_width"), ((spec or {}).get("video") or {}).get("source_height")
+
+    def ok(sess) -> bool:
+        f = db.scalar(select(MediaFile).where(MediaFile.session_id == sess.id, MediaFile.status == "ok").limit(1))
+        if f is None or not f.width or not f.height:
+            return False
+        return not (vw and vh) or abs(f.width / f.height - vw / vh) / (vw / vh) <= 0.01
+    return ok
+
+
 def _plan_short(db, job: Job, src: LiveSource, snap: dict) -> S.Outcome:
-    """A Short: one speech-free clip (default 18 s) from recent recordings."""
+    """A Short: one speech-free clip (default 18 s) from recent recordings,
+    or -- for the local library -- from any library video."""
     pc = snap.get("pipeline") or settings_store.get(db, "pipeline")
     sh = {**settings_store.get(db, "shorts"), **(snap.get("shorts") or {})}
-    clip_us = int(float(sh.get("clip_seconds", 18)) * US)
+    library = src.platform == "upload"
+    ls = {**settings_store.get(db, "library_shorts"), **(snap.get("library_shorts") or {})} if library else {}
+    clip_us = int(float((ls or sh).get("clip_seconds", 18)) * US)
     pad_us = int(float(pc.get("speech_pad_s", 0.7)) * US)
-    since = utcnow() - timedelta(days=int(sh.get("lookback_days", 3)))
+    since = None if library else utcnow() - timedelta(days=int(sh.get("lookback_days", 3)))
     used: dict[int, list] = {}
     for other in db.scalars(select(Job).where(Job.source_id == src.id, Job.kind == "short", Job.id != job.id,
                                               (Job.hold.is_(None)) | (Job.hold != S.CANCELED))):
         for pc_ in ((other.output or {}).get("plan") or {}).get("pieces", []):
             used.setdefault(int(pc_["session_id"]), []).append((int(pc_["start_us"]), int(pc_["end_us"])))
-    cands = material.short_candidates(db, src.id, pad_us, clip_us, since, used)
+    if library:
+        cands = material.short_candidates(db, src.id, pad_us, clip_us, None, used,
+                                          keep_speech=not ls.get("remove_speech", True),
+                                          session_ok=_library_session_ok(db, job))
+        if not cands:
+            what = "无人声片段" if ls.get("remove_speech", True) else "片段"
+            return S.Outcome.wait(1800, f"素材库里没有足够长的{what}（需要 {clip_us / US:.0f} 秒，"
+                                        f"且画面比例和 Shorts 模板一致；新上传的视频检测完讲话后才能用）")
+    else:
+        cands = material.short_candidates(db, src.id, pad_us, clip_us, since, used)
     if not cands:
         return S.Outcome.wait(1800, f"最近 {sh.get('lookback_days', 3)} 天的录像里没有足够长的无人声片段"
                                     f"（需要 {clip_us / US:.0f} 秒）")
@@ -398,8 +423,12 @@ def handle_qc(job_id: int, hb) -> S.Outcome:
         if canvas.get("width") and canvas.get("height"):   # portrait templates render 1080x1920
             enc.width, enc.height = int(canvas["width"]), int(canvas["height"])
         # an upload published as it is never had its talking checked or removed
-        check_speech = (bool((snap.get("upload") or {}).get("remove_speech")) if job.kind == "upload"
-                        else src.remove_speech is not False)
+        if job.kind == "upload":
+            check_speech = bool((snap.get("upload") or {}).get("remove_speech"))
+        elif src.platform == "upload":     # library Shorts: their own switch
+            check_speech = bool((snap.get("library_shorts") or {}).get("remove_speech", True))
+        else:
+            check_speech = src.remove_speech is not False
     final = Path(final_info.get("path", ""))
     if not final.exists() or sha256_file(final) != final_info.get("sha256"):
         return S.Outcome(next_stage=S.RENDERING, note="成片缺失或校验不符，重新合成")
@@ -835,8 +864,9 @@ def handle_uploading(job_id: int, hb) -> S.Outcome:
             # at most N uploads per channel and local day (Shorts: shorts.per_day, local uploads:
             # uploads.per_day); the rest waits for the next day.  Long videos are limited when
             # they are made (WAITING_MATERIAL) and go out as soon as they are ready.
-            if kind == "short":
-                cap = int(settings_store.get(db, "shorts").get("per_day", 2))
+            if kind == "short":    # per source and day (library Shorts: their own setting)
+                cap = int((_snapshot(job).get("library_shorts") or {}).get("per_day")
+                          or settings_store.get(db, "shorts").get("per_day", 2))
             else:   # the batch's own "per day" (older jobs: the upload page default)
                 cap = int((_snapshot(job).get("upload") or {}).get("per_day")
                           or settings_store.get(db, "uploads").get("per_day", 1))
@@ -845,6 +875,7 @@ def handle_uploading(job_id: int, hb) -> S.Outcome:
             day0 = now_l.replace(hour=0, minute=0, second=0, microsecond=0)
             done = db.scalar(select(func.count(Publication.id)).join(Job, Job.id == Publication.job_id).where(
                 Publication.channel_id == ch.id, Publication.video_id.is_not(None), Job.kind == kind,
+                *([Job.source_id == job.source_id] if kind == "short" else []),
                 Publication.created_at >= day0.astimezone(timezone.utc))) or 0
             if done >= max(1, cap):
                 nxt = (day0 + timedelta(days=1, minutes=5))
@@ -923,14 +954,15 @@ def handle_uploading(job_id: int, hb) -> S.Outcome:
 
 
 # =========================================================== PROCESSING ===
-def _taken_days(db, ch: Channel, kind: str = "long") -> dict[str, int]:
+def _taken_days(db, ch: Channel, kind: str = "long", source_id: int | None = None) -> dict[str, int]:
     """Public / scheduled publications per local day, counted separately for
-    long videos and Shorts (each has its own daily limit and time slots)."""
+    long videos and Shorts (each has its own daily limit and time slots);
+    Shorts per source (live sources and the local library have their own)."""
     tz = ZoneInfo(ch.timezone or "Asia/Shanghai")
     out: dict[str, int] = {}
     for p in db.scalars(select(Publication).join(Job, Job.id == Publication.job_id).where(
             Publication.channel_id == ch.id, Publication.privacy_applied.in_(["public", "scheduled"]),
-            Job.kind == kind)):
+            Job.kind == kind, *([Job.source_id == source_id] if source_id else []))):
         when = p.publish_at or p.published_at
         if when:
             d = when.astimezone(tz).date().isoformat()
@@ -953,7 +985,7 @@ def handle_processing(job_id: int, hb) -> S.Outcome:
         mode, slots, limit, tzname = ch.publish_mode, ch.publish_slots, ch.daily_limit, ch.timezone
         kind = job.kind or "long"
         if kind == "short":
-            sh = settings_store.get(db, "shorts")
+            sh = {**settings_store.get(db, "shorts"), **(_snapshot(job).get("library_shorts") or {})}
             slots = sh.get("publish_slots") or ["12:00", "18:00"]
             limit = max(1, int(sh.get("per_day", 2)))
             if mode == "public":
@@ -1016,7 +1048,7 @@ def handle_processing(job_id: int, hb) -> S.Outcome:
     now_local = datetime.now(tz)
     with session_scope() as db:
         ch = db.get(Channel, job.channel_id)
-        taken = _taken_days(db, ch, kind)
+        taken = _taken_days(db, ch, kind, job.source_id if kind == "short" else None)
     try:
         if mode == "public":
             today = now_local.date().isoformat()

@@ -182,6 +182,45 @@ def create_short_jobs() -> int:
     return created
 
 
+def create_library_short_jobs() -> int:
+    """Shorts cut from the local video library: library_shorts.per_day per local day, one at a time."""
+    from ..jobs import uploads
+    from ..models import MediaFile
+    with session_scope() as db:
+        if not settings_store.get(db, "auto_run") or settings_store.get(db, "global_pause"):
+            return 0
+        all_settings = settings_store.get_all(db)
+        ls = all_settings["library_shorts"]
+        per_day = int(ls.get("per_day", 2))
+        src_id = uploads.upload_source_id(db)
+        tpl = uploads.usable_template(db, ls.get("template_id"))
+        if not ls.get("enabled") or per_day <= 0 or src_id is None or tpl is None:
+            return 0
+        ch = db.get(Channel, ls["channel_id"]) if ls.get("channel_id") else uploads.effective_channel(db)
+        if ch is None or not ch.enabled:
+            return 0
+        # clips are picked on analysed material: library videos get their speech detection now
+        for f in db.scalars(select(MediaFile).where(MediaFile.source_id == src_id, MediaFile.status == "ok",
+                                                    MediaFile.vad_status == "skipped")):
+            f.vad_status = "pending"
+        since = _local_midnight_utc()
+        today = db.scalar(select(func.count(Job.id)).where(
+            Job.source_id == src_id, Job.kind == "short", Job.created_at >= since,
+            (Job.hold.is_(None)) | (Job.hold != S.CANCELED))) or 0
+        waiting = db.scalar(select(func.count(Job.id)).where(
+            Job.source_id == src_id, Job.kind == "short", Job.stage.in_([S.WAITING_MATERIAL, S.PLANNED]),
+            (Job.hold.is_(None)) | (Job.hold.not_in(list(S.FINAL_HOLDS))))) or 0
+        if today >= per_day or waiting:
+            return 0
+        src = uploads.upload_source(db)
+        snap = {k: all_settings[k] for k in ("pipeline", "encode", "qc", "vad", "title", "shorts")}
+        snap["library_shorts"] = ls
+        snap["source"] = {"content_tags_ja": src.content_tags_ja, "content_tags_en": src.content_tags_en}
+        db.add(Job(source_id=src_id, channel_id=ch.id, stage=S.WAITING_MATERIAL, kind="short",
+                   template_version_id=tpl.current_version_id, config_snapshot=snap, output={}, priority=60))
+        return 1
+
+
 # ----------------------------------------------------------------- health ---
 SERVICES = ["recorder", "worker-media", "worker-render", "publisher", "notifier"]
 
@@ -240,6 +279,7 @@ def main() -> None:
             if t - last["jobs"] > 20:
                 create_jobs()
                 create_short_jobs()
+                create_library_short_jobs()
                 last["jobs"] = t
             # planning is quick DB work: drain what is ready
             for _ in range(10):

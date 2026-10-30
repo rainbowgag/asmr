@@ -70,7 +70,16 @@ def run(dry_run: bool = False) -> dict:
         # --- local video library: kept until deleted by hand, or once published
         up_src = uploads.upload_source_id(db)
         if settings_store.get(db, "uploads").get("delete_after_publish", True):
+            # a library Short that is being made from a video keeps that file
+            busy = set()
+            if up_src is not None:
+                for sj in db.scalars(select(Job).where(Job.source_id == up_src, Job.kind == "short",
+                                                       Job.stage.not_in(list(S.TERMINAL_STAGES)),
+                                                       (Job.hold.is_(None)) | (Job.hold.not_in(list(S.FINAL_HOLDS))))):
+                    busy |= {int(p["session_id"]) for p in ((sj.output or {}).get("plan") or {}).get("pieces", [])}
             for sid, jobs in uploads.item_jobs(db).items():
+                if sid in busy:
+                    continue
                 j = uploads.live_job(jobs)
                 if j is None or j.stage not in S.TERMINAL_STAGES or j.hold is not None:
                     continue
