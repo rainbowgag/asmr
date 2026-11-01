@@ -1,10 +1,70 @@
-import { html, useState, useEffect, get, post, put, Btn, Field, Switch, TagInput, useApi, fmtTime, toast, toastErr } from '../lib.js';
+import { html, useState, useEffect, api, get, post, put, Btn, Field, Switch, TagInput, useApi, fmtTime, toast, toastErr } from '../lib.js';
+
+// Cover reference image: sent to the image AI together with the video screenshot
+function RefImage({ cfg, setCfg, onSave }) {
+  const assets = useApi('/assets');
+  const ref = (assets.data?.items || []).find((a) => a.id === cfg.reference_asset_id);
+  const upload = async (e) => {
+    const f = e.target.files[0]; e.target.value = '';
+    if (!f) return;
+    const fd = new FormData(); fd.append('file', f); fd.append('kind', 'cover_ref');
+    try {
+      const a = await api('/assets', { method: 'POST', form: fd });
+      const next = { ...cfg, reference_asset_id: a.id };
+      setCfg(next); await onSave(next); assets.reload(); toast('参考图已保存', 'ok');
+    } catch (err) { toastErr(err); }
+  };
+  const clear = async () => { const next = { ...cfg, reference_asset_id: null }; setCfg(next); await onSave(next); toast('已移除参考图', 'ok'); };
+  return html`<${Field} label="封面参考图（可选）" hint="生成封面时，图1 = 视频截图，图2 = 这张参考图，两张一起和下面的提示词发给 AI；提示词里可以用“图1”“图2”来指代。需要接口类型为“OpenAI 图片编辑”或“异步任务接口”。">
+    <div class="row" style="gap:12px;align-items:center">
+      ${ref ? html`<img src=${ref.url} style="height:72px;max-width:160px;object-fit:contain;border-radius:6px;background:var(--panel-2)" />`
+        : html`<span class="muted small">${cfg.reference_asset_id ? '参考图文件不存在' : '未设置'}</span>`}
+      <label class="btn sm">${ref ? '更换' : '上传参考图'}<input type="file" accept="image/png,image/jpeg,image/webp" hidden onChange=${upload} /></label>
+      ${cfg.reference_asset_id && html`<${Btn} sm kind="ghost" onClick=${clear}>移除<//>`}
+    </div><//>`;
+}
 
 function KeyInput({ name, isSet }) {
   const [v, setV] = useState('');
   const save = async () => { await put('/secrets', { name, value: v }); setV(''); toast('密钥已加密保存', 'ok'); };
   return html`<div class="row"><input type="password" style="flex:1" placeholder=${isSet ? '已设置（输入新值可替换）' : 'sk-...'} value=${v}
     onInput=${(e) => setV(e.target.value)} autocomplete="off" /><${Btn} disabled=${!v} onClick=${save}>保存密钥<//></div>`;
+}
+
+// Try the cover prompt in the box on a real recording screenshot before saving it for good
+function CoverPreview({ prompt, onSave }) {
+  const sources = useApi('/sources');
+  const [from, setFrom] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [res, setRes] = useState(null);
+  const go = async () => {
+    setBusy(true); setRes(null);
+    try {
+      await onSave();
+      const body = { prompt };
+      if (from === 'library') body.library = true; else if (from) body.source_id = +from;
+      setRes({ ok: true, ...(await post('/ai/cover-preview', body)) });
+    } catch (e) { setRes({ ok: false, error: e.message }); }
+    setBusy(false);
+  };
+  const img = (src, label) => html`<div style="flex:1;min-width:220px"><div class="muted small" style="margin-bottom:4px">${label}</div>
+    <a href=${src} target="_blank"><img src=${src} style="width:100%;border-radius:6px;background:var(--panel-2)" /></a></div>`;
+  return html`<div class="card" style="background:var(--panel-2);margin:8px 0 12px">
+    <div class="row" style="gap:10px;align-items:center;flex-wrap:wrap">
+      <b>验证提示词</b><span class="muted small">用下面选的录像截一张图，按当前框里的提示词实际生成一次封面（会消耗一次生图调用）</span>
+      <span class="spacer"></span>
+      <select value=${from} onChange=${(e) => setFrom(e.target.value)} style="width:auto">
+        <option value="">截图来源：最新的视频</option>
+        ${(sources.data?.items || []).map((s) => html`<option value=${s.id}>${s.display_name || s.room_id}</option>`)}
+        <option value="library">本地素材库</option></select>
+      <${Btn} kind="primary" disabled=${busy || !prompt} onClick=${go}>${busy ? '正在生成…（约 20–90 秒）' : '保存并预览封面'}<//>
+    </div>
+    ${res && !res.ok && html`<div class="notice err" style="margin-top:10px">${res.error}</div>`}
+    ${res && res.ok && html`<div style="margin-top:10px">
+      <div class="row" style="gap:12px;flex-wrap:wrap;align-items:flex-start">
+        ${img(res.screenshot, '图1：视频截图')}${img(res.ai_image, 'AI 生成的画面' + (res.used_reference ? '（用了参考图）' : ''))}${img(res.cover, '最终封面（含封面文字）')}</div>
+      <div class="muted small" style="margin-top:6px">耗时 ${(res.latency_ms / 1000).toFixed(1)} 秒 · 实际发给 AI 的提示词：${res.prompt_sent}</div></div>`}
+  </div>`;
 }
 
 function ProviderCard({ kind, cfg, setCfg, secrets, onSave }) {
@@ -33,8 +93,10 @@ function ProviderCard({ kind, cfg, setCfg, secrets, onSave }) {
       <${Field} label="每日最多调用次数"><input type="number" value=${c.daily_max_calls} onInput=${(e) => set('daily_max_calls', +e.target.value)} /><//>
       <${Field} label="单次估算费用（美元）" hint="用于预算控制"><input type="number" step="0.001" value=${c.cost_per_call_usd} onInput=${(e) => set('cost_per_call_usd', +e.target.value)} /><//>
     </div>
-    <${Field} label=${isImg ? '统一封面提示词' : '标题提示词'} hint=${isImg ? '可用变量：{content_tags} {duration_minutes} {title_ja}；模板里可单独覆盖' : '可用变量：{content_tags} {duration_minutes} {source_description} {target_min} {target_max} {hard_limit} {no_talking_note}'}>
+    ${isImg && html`<${RefImage} cfg=${c} setCfg=${setCfg} onSave=${onSave} />`}
+    <${Field} label=${isImg ? '封面提示词' : '标题提示词'} hint=${isImg ? '封面画面完全由这里的提示词决定，系统不会再附加任何内部提示词（封面上叠加的文字由“封面”设置控制）。可用变量：{content_tags} {duration_minutes} {title_ja}；模板里可单独覆盖' : '可用变量：{content_tags} {duration_minutes} {source_description} {target_min} {target_max} {hard_limit} {no_talking_note}'}>
       <textarea style="min-height:140px" value=${c.prompt} onInput=${(e) => set('prompt', e.target.value)} /><//>
+    ${isImg && html`<${CoverPreview} prompt=${c.prompt} onSave=${onSave} />`}
     <div class="fields-2">
       <${Field} label="提示词版本号" hint="修改提示词后建议更新，便于在调用记录里区分"><input value=${c.prompt_version} onInput=${(e) => set('prompt_version', e.target.value)} /><//>
       <${Field} label="超时（秒）"><input type="number" value=${c.timeout_s} onInput=${(e) => set('timeout_s', +e.target.value)} /><//>
@@ -127,7 +189,7 @@ export function AISettings() {
     <${SwitchApi} text=${text} img=${img} onDone=${() => st.reload()} />
     <div class="grid g2">
       <${ProviderCard} kind="text" cfg=${text} setCfg=${setText} secrets=${secrets} onSave=${() => put('/settings/ai_text', text)} />
-      <${ProviderCard} kind="image" cfg=${img} setCfg=${setImg} secrets=${secrets} onSave=${() => put('/settings/ai_image', img)} />
+      <${ProviderCard} kind="image" cfg=${img} setCfg=${setImg} secrets=${secrets} onSave=${(next) => put('/settings/ai_image', next && next.base_url !== undefined ? next : img)} />
       <${CoverText} thumb=${st.data.settings.thumbnail || {}} onSaved=${() => st.reload()} />
     </div>
     <div class="card"><h2>标题规则</h2>

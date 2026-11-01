@@ -662,6 +662,8 @@ def _gen_thumbnail(job: Job, title_info: dict, layout_crop: dict | None, spec: d
         icfg = settings_store.get(db, "ai_image")
         key = settings_store.get_secret(db, "ai_image_key")
         budget_ok = _ai_budget_ok(db, "image", icfg)
+        ra = db.get(Asset, icfg.get("reference_asset_id")) if icfg.get("reference_asset_id") else None
+        db_ref_path = Path(ra.path) if ra is not None and ra.deleted_at is None and Path(ra.path).exists() else None
         src = db.get(LiveSource, job.source_id)
         tags = "、".join(list(src.content_tags_ja or []) + list(src.content_tags_en or []))
     parts = json.loads((wd / "parts.json").read_text())
@@ -695,12 +697,13 @@ def _gen_thumbnail(job: Job, title_info: dict, layout_crop: dict | None, spec: d
         prompt = (tspec.get("prompt") or icfg["prompt"]).format(
             content_tags=tags, duration_minutes=round(int(job.output["qc"]["duration_us"]) / US / 60),
             title_ja=title_info["title"])
-        # the only text on the cover is the one the program overlays afterwards
-        prompt += "\n\n重要：画面里不要出现任何文字、字母、数字、Logo、字幕或水印。"
+        # the user's prompt alone decides the picture: nothing is appended to it.
+        # image 1 = the video screenshot, image 2 = the reference image from AI settings
+        refs = [db_ref_path] if db_ref_path is not None else []
         import io
         for attempt in range(int(icfg.get("max_retries", 3))):
             try:
-                res = P.image_edit(icfg, key, prompt, Path(best.path))
+                res = P.image_edit(icfg, key, prompt, Path(best.path), refs)
                 base_img = Image.open(io.BytesIO(res.data)).convert("RGB")
                 raw = wd / "thumbnail_ai.png"
                 base_img.save(raw)

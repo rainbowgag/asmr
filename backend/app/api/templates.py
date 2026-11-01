@@ -34,8 +34,8 @@ ALLOWED_FORMATS = {"PNG": "image/png", "JPEG": "image/jpeg", "WEBP": "image/webp
 @router.post("/assets")
 async def upload_asset(file: UploadFile = File(...), kind: str = Form("sticker"),
                        db: Session = Depends(get_db), u: User = Depends(current_user)):
-    if kind not in ("background", "sticker", "music", "outro"):
-        raise APIError(422, "invalid", "kind 只能是 background、sticker、music 或 outro")
+    if kind not in ("background", "sticker", "music", "outro", "cover_ref"):
+        raise APIError(422, "invalid", "kind 只能是 background、sticker、music、outro 或 cover_ref")
     if kind == "music":
         return await _upload_music(file, db, u)
     if kind == "outro":
@@ -156,7 +156,7 @@ async def _upload_outro(file: UploadFile, db: Session, u: User):
 
 @router.get("/assets")
 def list_assets(kind: str | None = None, db: Session = Depends(get_db), u: User = Depends(current_user)):
-    q = select(Asset).where(Asset.deleted_at.is_(None), Asset.kind.in_(["background", "sticker", "music", "outro"]))
+    q = select(Asset).where(Asset.deleted_at.is_(None), Asset.kind.in_(["background", "sticker", "music", "outro", "cover_ref"]))
     if kind:
         q = q.where(Asset.kind == kind)
     return {"items": [ser.asset(a) for a in db.scalars(q.order_by(Asset.id.desc()))]}

@@ -83,8 +83,12 @@ def _fake_chat(cfg, key, system, user):
     ]}, request_id="req-1", latency_ms=5)
 
 
-def _fake_image(cfg, key, prompt, ref):
+SEEN_IMAGE_PROMPTS = []
+
+
+def _fake_image(cfg, key, prompt, ref, extra_refs=()):
     import io
+    SEEN_IMAGE_PROMPTS.append(prompt)
     im = Image.open(ref).convert("RGB").resize((1536, 1024))
     buf = io.BytesIO()
     im.save(buf, "PNG")
@@ -263,6 +267,8 @@ def test_full_pipeline(world, monkeypatch):
         assert t.source == "ai" and "タッピング" in t.title
         meta = json.loads((Path(job.work_dir) / "metadata.json").read_text())
         assert meta["thumbnail"]["method"] == "ai"
+        # the cover prompt is exactly the user's prompt: nothing internal is appended
+        assert SEEN_IMAGE_PROMPTS and all("重要：画面里" not in p for p in SEEN_IMAGE_PROMPTS)
         im = Image.open(meta["thumbnail"]["path"])
         assert im.size == (1280, 720) and Path(meta["thumbnail"]["path"]).stat().st_size <= 2_000_000
         # scheduled time is a 20:00 slot in the channel timezone

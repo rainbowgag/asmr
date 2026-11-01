@@ -13,6 +13,11 @@ WORKDIR /app/backend
 COPY backend/requirements.txt backend/requirements.lock* ./
 # the lock pins tested versions; requirements.txt then adds anything new since the lock was made
 RUN if [ -s requirements.lock ]; then pip install -r requirements.lock; fi && pip install -r requirements.txt
+# headless Chromium for the Douyin scan-to-login browser; a failed download must not break the build
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright
+RUN python -m playwright install --with-deps --only-shell chromium \
+ || echo "WARNING: playwright chromium download failed; scan-to-login will be unavailable" \
+ ; rm -rf /var/lib/apt/lists/*
 
 COPY backend/app ./app
 COPY backend/migrations ./migrations

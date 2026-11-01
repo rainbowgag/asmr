@@ -143,7 +143,14 @@ def _dig(d, path: str):
     return cur
 
 
-def image_edit(cfg: dict, api_key: str, prompt: str, reference_png: Path) -> AIResult:
+def _mime(p: Path) -> str:
+    return {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp"}.get(p.suffix.lower(), "image/png")
+
+
+def image_edit(cfg: dict, api_key: str, prompt: str, reference_png: Path, extra_refs: list[Path] = ()) -> AIResult:
+    """Generate an image from ``prompt`` with ``reference_png`` (image 1) and any
+    ``extra_refs`` (image 2, ...) as references."""
+    refs = [reference_png, *extra_refs]
     adapter = cfg.get("adapter", "openai_edit")
     timeout = float(cfg.get("timeout_s", 180))
     base = _base(cfg)
@@ -152,7 +159,10 @@ def image_edit(cfg: dict, api_key: str, prompt: str, reference_png: Path) -> AIR
     try:
         with _client(timeout) as c:
             if adapter == "openai_edit":
-                files = {"image": (reference_png.name, reference_png.read_bytes(), "image/png")}
+                if len(refs) == 1:
+                    files = {"image": (reference_png.name, reference_png.read_bytes(), _mime(reference_png))}
+                else:   # several reference images: image[] (gpt-image models)
+                    files = [("image[]", (p.name, p.read_bytes(), _mime(p))) for p in refs]
                 data = {"model": cfg["model"], "prompt": prompt, "size": cfg.get("size", "1536x1024"), "n": "1"}
                 if cfg.get("quality"):
                     data["quality"] = cfg["quality"]
@@ -170,10 +180,11 @@ def image_edit(cfg: dict, api_key: str, prompt: str, reference_png: Path) -> AIR
                 img = _image_from_payload(j, timeout)
             elif adapter == "async_json":
                 a = cfg.get("async") or {}
-                ref_b64 = base64.b64encode(reference_png.read_bytes()).decode()
-                r = c.post(base + a.get("submit_path", "/images/tasks"), headers=h,
-                           json={"model": cfg["model"], "prompt": prompt, "image": f"data:image/png;base64,{ref_b64}",
-                                 "size": cfg.get("size", "1536x1024")})
+                uris = [f"data:{_mime(p)};base64,{base64.b64encode(p.read_bytes()).decode()}" for p in refs]
+                body = {"model": cfg["model"], "prompt": prompt, "image": uris[0], "size": cfg.get("size", "1536x1024")}
+                if len(uris) > 1:
+                    body["images"] = uris
+                r = c.post(base + a.get("submit_path", "/images/tasks"), headers=h, json=body)
                 if r.status_code not in (200, 201, 202):
                     raise _classify(r)
                 j = r.json()

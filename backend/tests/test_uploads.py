@@ -499,3 +499,79 @@ def test_trim_intro_and_auto_publish(up_world, client, tmp_path):
         with session_scope() as db:
             settings_store.put(db, "auto_run", False)
             settings_store.replace(db, "uploads", {"auto_publish": False, "per_day": 2})
+
+
+def test_image_edit_sends_screenshot_and_reference(tmp_path, monkeypatch):
+    """Image 1 = screenshot, image 2 = reference; the prompt is sent unchanged."""
+    import base64
+    import httpx
+    from PIL import Image
+    from app.ai import providers as P
+    shot, ref = tmp_path / "shot.png", tmp_path / "ref.jpg"
+    Image.new("RGB", (32, 18), (10, 20, 30)).save(shot)
+    Image.new("RGB", (32, 18), (200, 100, 0)).save(ref)
+    seen = {}
+
+    def handler(request):
+        seen["body"] = request.content
+        png = base64.b64encode(shot.read_bytes()).decode()
+        return httpx.Response(200, json={"data": [{"b64_json": png}]})
+    monkeypatch.setattr(P, "_client", lambda timeout: httpx.Client(transport=httpx.MockTransport(handler)))
+    cfg = {"adapter": "openai_edit", "base_url": "https://api.example.com/v1", "model": "gpt-image-2"}
+    P.image_edit(cfg, "sk-x", "我的提示词：图1 的人物放进图2 的风格", shot, [ref])
+    body = seen["body"]
+    assert body.count(b'name="image[]"') == 2 and b'filename="ref.jpg"' in body
+    assert "我的提示词：图1 的人物放进图2 的风格".encode() in body and "重要".encode() not in body
+
+
+def test_default_intro_trim(up_world, tmp_path):
+    from app import settings_store
+    from app.db import session_scope
+    from app.jobs import uploads as U
+    from app.media.ffmpeg import ffprobe
+    clip = make_broadcast(tmp_path / "def_trim.ts", 20, speech_at=[])
+    dur = ffprobe(clip).duration_us
+    with session_scope() as db:
+        settings_store.replace(db, "uploads", {"auto_trim": True, "trim_seconds": 7})
+    try:
+        with session_scope() as db:
+            sid = U.add_library_item(db, clip, dur, "def_trim.ts").id
+            assert U.intro_seconds(db, sid) == 7                      # new videos get the default cut
+            U.set_intro(db, sid, 0)                                   # "不去片头" for this one
+            U.apply_default_intro(db, sid, dur)
+            assert U.intro_seconds(db, sid) == 0                      # the explicit choice wins
+            U.set_intro(db, sid, 3)
+            assert U.intro_seconds(db, sid) == 3
+    finally:
+        with session_scope() as db:
+            settings_store.replace(db, "uploads", {"auto_trim": False})
+
+
+def test_cover_preview(up_world, client, tmp_path, monkeypatch):
+    """验证提示词: a real screenshot + exactly the typed prompt go to the image AI."""
+    import io
+    from PIL import Image
+    from app import settings_store
+    from app.ai import providers as P
+    from app.db import session_scope
+    from app.jobs import uploads as U
+    from app.media.ffmpeg import ffprobe
+    clip = make_broadcast(tmp_path / "prev.ts", 12, speech_at=[])
+    with session_scope() as db:
+        U.add_library_item(db, clip, ffprobe(clip).duration_us, "prev.ts")
+        settings_store.put_secret(db, "ai_image_key", "sk-img-aaaaaaaaaaaa")
+    seen = {}
+
+    def fake(cfg, key, prompt, ref, extra_refs=()):
+        seen.update(prompt=prompt, ref=Path(ref), refs=list(extra_refs))
+        buf = io.BytesIO(); Image.new("RGB", (64, 36), (90, 40, 120)).save(buf, "PNG")
+        return P.AIResult(buf.getvalue(), "req-1", 1234)
+    monkeypatch.setattr(P, "image_edit", fake)
+    r = client.post("/api/v1/ai/cover-preview", json={"prompt": "只要紫色背景 {content_tags}", "library": True})
+    assert r.status_code == 200, r.text
+    out = r.json()
+    assert seen["prompt"].startswith("只要紫色背景 ") and seen["ref"].exists() and out["used_reference"] is False
+    for k in ("screenshot", "ai_image", "cover"):
+        assert client.get(out[k]).status_code == 200
+    bad = client.post("/api/v1/ai/cover-preview", json={"prompt": "坏变量 {nope}", "library": True})
+    assert bad.status_code == 422

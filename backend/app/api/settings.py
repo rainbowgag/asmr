@@ -203,6 +203,75 @@ def ai_test(body: AITestIn, db: Session = Depends(get_db), u: User = Depends(cur
     return res
 
 
+class CoverPreviewIn(BaseModel):
+    prompt: str = Field(min_length=1, max_length=8000)   # the prompt in the box (not saved yet)
+    upload_id: int | None = None                          # screenshot from this library video
+    source_id: int | None = None                          # ... or from this live source's recordings
+    library: bool = False                                 # ... or from the local library
+
+
+@router.post("/ai/cover-preview")
+def cover_preview(body: CoverPreviewIn, db: Session = Depends(get_db), u: User = Depends(current_user)):
+    """Try a cover prompt: a real recording screenshot (+ the reference image) and exactly
+    this prompt go to the image AI; returns the AI picture and the finished cover."""
+    from PIL import Image
+    import io
+    from ..ai import providers as P
+    from ..ai.thumbnail import compose_final
+    from ..media.frames import extract_frame
+    from ..models import Asset, LiveSource, MediaFile
+    key = settings_store.get_secret(db, "ai_image_key")
+    if not key:
+        raise APIError(422, "no_key", "请先保存图片接口的 API 密钥")
+    cfg = settings_store.get(db, "ai_image")
+    q = select(MediaFile).where(MediaFile.status == "ok")
+    if body.upload_id:
+        q = q.where(MediaFile.session_id == body.upload_id)
+    elif body.source_id:
+        q = q.where(MediaFile.source_id == body.source_id)
+    elif body.library:
+        q = q.where(MediaFile.source_id.in_(select(LiveSource.id).where(LiveSource.platform == "upload")))
+    mf = db.scalar(q.order_by(MediaFile.id.desc()).limit(1))
+    if mf is None:
+        raise APIError(404, "no_media", "还没有录像或素材库视频可以截图，请先录制或上传一个视频")
+    src = db.get(LiveSource, mf.source_id)
+    tags = "、".join(list(src.content_tags_ja or []) + list(src.content_tags_en or [])) if src else ""
+    try:
+        prompt = body.prompt.format(content_tags=tags or "ASMR", duration_minutes=60, title_ja="（示例标题）")
+    except (KeyError, IndexError, ValueError) as e:
+        raise APIError(422, "bad_prompt", f"提示词里的变量写法不对：{e}（可用 {{content_tags}} {{duration_minutes}} {{title_ja}}）")
+    prev = get_settings().previews_dir
+    prev.mkdir(parents=True, exist_ok=True)
+    tag = uuid.uuid4().hex[:10]
+    shot = prev / f"cover_shot_{tag}.png"
+    extract_frame(mf.path, min(10 * 1_000_000, int((mf.duration_us or 0) / 2)), shot)
+    ra = db.get(Asset, cfg.get("reference_asset_id")) if cfg.get("reference_asset_id") else None
+    refs = [Path(ra.path)] if ra is not None and ra.deleted_at is None and Path(ra.path).exists() else []
+    try:
+        res = P.image_edit(cfg, key, prompt, shot, refs)
+    except P.AIError as e:
+        db.add(AIRequest(kind="image", provider=cfg.get("adapter", ""), model=cfg.get("model", ""),
+                         prompt_version="preview", status="error", error=str(e)[:500], request_id=e.request_id))
+        db.commit()
+        raise APIError(400, f"ai_{e.kind}", str(e), e.retryable)
+    raw = prev / f"cover_ai_{tag}.png"
+    base = Image.open(io.BytesIO(res.data)).convert("RGB")
+    base.save(raw)
+    tcfg = settings_store.get(db, "thumbnail")
+    mode = tcfg.get("text_mode", "fixed") if tcfg.get("overlay_text", True) else "none"
+    text = str(tcfg.get("fixed_text") or "ASMR")[:30] if mode == "fixed" else ("（AI 封面文字）" if mode == "ai" else "")
+    final = prev / f"cover_final_{tag}.jpg"
+    compose_final(base, text, {}, tcfg.get("font_path"), int(tcfg["width"]), int(tcfg["height"]), final,
+                  int(tcfg["max_bytes"]), add_text=bool(text))
+    db.add(AIRequest(kind="image", provider=cfg.get("adapter", ""), model=cfg.get("model", ""),
+                     prompt_version="preview", status="ok", cost_usd=float(cfg.get("cost_per_call_usd", 0)),
+                     request_id=res.request_id, latency_ms=res.latency_ms, result_path=str(raw)))
+    db.commit()
+    url = lambda p: f"/api/v1/system/previews/{p.name}"   # noqa: E731
+    return {"screenshot": url(shot), "ai_image": url(raw), "cover": url(final), "used_reference": bool(refs),
+            "prompt_sent": prompt, "latency_ms": res.latency_ms}
+
+
 class SwitchIn(BaseModel):
     base_url: str = Field(min_length=8, max_length=300)
     model: str = Field(min_length=1, max_length=100)
@@ -407,6 +476,9 @@ def put_setting(key: str, value: dict, db: Session = Depends(get_db), u: User = 
         raise APIError(404, "not_found", "未知设置项")
     _validate(key, value)
     settings_store.put(db, key, value)
+    nulls = {k: None for k, v in value.items() if v is None}
+    if nulls:                      # the deep merge ignores None: clear those fields explicitly
+        settings_store.replace(db, key, nulls)
     audit(db, u, "settings", key, "update", value)
     db.commit()
     return {"key": key, "value": settings_store.get(db, key)}

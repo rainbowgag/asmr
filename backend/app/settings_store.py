@@ -127,6 +127,7 @@ DEFAULTS: dict[str, Any] = {
         "cost_per_call_usd": 0.07,
         "prompt": DEFAULT_COVER_PROMPT,
         "prompt_version": "cover-v1",
+        "reference_asset_id": None,        # optional reference image, sent with the video screenshot
         "extra_headers": {},
         "async": {   # used by adapter=async_json
             "submit_path": "/images/tasks", "poll_path": "/images/tasks/{id}",
@@ -180,6 +181,8 @@ DEFAULTS: dict[str, Any] = {
         "privacy": "scheduled",            # scheduled: public at the slots | public: right away | private
         "delete_after_publish": True,      # remove the library file (and the render) once published
         "auto_publish": False,             # queue per_day unpublished library videos every day (oldest first)
+        "auto_trim": False,                # cut trim_seconds off the start of every library video by default
+        "trim_seconds": 7,
         "min_piece_seconds": 3,            # speech removal: shorter quiet gaps are dropped
         "min_total_seconds": 30,           # speech removal: refuse when less remains
     },

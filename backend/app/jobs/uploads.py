@@ -110,6 +110,7 @@ def add_library_item(db: Session, path: Path, duration_us: int, filename: str) -
     db.add(MediaFile(source_id=src.id, session_id=sess.id, run_no=0, seq=0, path=str(path), session_offset_us=0,
                      duration_us=duration_us, status="closed", closed_at=now, vad_status="skipped"))
     db.flush()
+    apply_default_intro(db, sess.id, duration_us)
     return sess
 
 
@@ -147,6 +148,7 @@ def publish_item(db: Session, sess: RecordingSession, opts: dict) -> Job:
     mf = db.scalar(select(MediaFile).where(MediaFile.session_id == sess.id).order_by(MediaFile.seq).limit(1))
     if mf is None or mf.status in ("deleted", "bad"):
         raise UploadError("视频文件不存在或无法读取")
+    apply_default_intro(db, sess.id, mf.duration_us)
     remove_speech = bool(opts.get("remove_speech"))
     mode = opts.get("template_mode") or ("fixed" if opts.get("use_template") else "none")
     if mode == "item":
@@ -229,18 +231,40 @@ def create_upload_job(db: Session, path: Path, duration_us: int, filename: str, 
 INTRO = "intro"
 
 
+INTRO_NONE = "intro_none"     # the user chose "no intro cut" for this video: the default does not apply
+
+
 def intro_seconds(db: Session, sess_id: int) -> float:
     e = db.scalar(select(Exclusion).where(Exclusion.session_id == sess_id, Exclusion.reason == INTRO))
     return round((e.end_us - e.start_us) / 1_000_000, 1) if e else 0.0
 
 
 def set_intro(db: Session, sess_id: int, seconds: float) -> None:
-    """Cut the first ``seconds`` of a library video (0 removes the cut).  Stored as an
-    exclusion, so long-video publishing and library Shorts both skip it."""
-    for e in db.scalars(select(Exclusion).where(Exclusion.session_id == sess_id, Exclusion.reason == INTRO)):
+    """Cut the first ``seconds`` of a library video (0: keep the whole video, also when a
+    default cut is on).  Stored as an exclusion, so long-video publishing and library
+    Shorts both skip it."""
+    for e in db.scalars(select(Exclusion).where(Exclusion.session_id == sess_id,
+                                                Exclusion.reason.in_([INTRO, INTRO_NONE]))):
         db.delete(e)
     if seconds > 0:
         db.add(Exclusion(session_id=sess_id, start_us=0, end_us=int(seconds * 1_000_000), reason=INTRO))
+    else:
+        db.add(Exclusion(session_id=sess_id, start_us=0, end_us=0, reason=INTRO_NONE))
+    db.flush()
+
+
+def apply_default_intro(db: Session, sess_id: int, duration_us: int | None) -> None:
+    """uploads.auto_trim: a video without its own intro choice gets the default cut."""
+    cfg = settings_store.get(db, "uploads")
+    sec = float(cfg.get("trim_seconds") or 0)
+    if not cfg.get("auto_trim") or sec <= 0:
+        return
+    if db.scalar(select(Exclusion.id).where(Exclusion.session_id == sess_id,
+                                            Exclusion.reason.in_([INTRO, INTRO_NONE])).limit(1)):
+        return
+    if duration_us and sec * 1_000_000 >= duration_us - 2_000_000:
+        return
+    db.add(Exclusion(session_id=sess_id, start_us=0, end_us=int(sec * 1_000_000), reason=INTRO))
     db.flush()
 
 

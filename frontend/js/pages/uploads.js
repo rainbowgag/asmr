@@ -372,6 +372,7 @@ function SettingsCard({ data, onSaved }) {
       min_total_seconds: +v.min_total_seconds || 30, delete_after_publish: !!v.delete_after_publish,
       template_id: v.template_id ? +v.template_id : null,
       per_day: +v.per_day || 1, privacy: v.privacy, remove_speech: !!v.remove_speech, auto_publish: !!v.auto_publish,
+      auto_trim: !!v.auto_trim, trim_seconds: Math.max(0, +v.trim_seconds || 0),
       publish_slots: (v.publish_slots || []).filter((x) => HHMM.test(x)).length ? v.publish_slots.filter((x) => HHMM.test(x)) : ['20:00'],
     });
     setDirty(false); onSaved(r); toast('已保存', 'ok');
@@ -390,6 +391,9 @@ function SettingsCard({ data, onSaved }) {
       <${Field} label="每天发布时间" hint="定时公开时按这些时间点排期"><${TagInput} value=${v.publish_slots} onChange=${(x) => set('publish_slots', x)} placeholder="HH:MM 回车" /><//>
       <${Field} label="发布方式"><select value=${v.privacy} onChange=${(e) => set('privacy', e.target.value)}>
         ${Object.entries(PRIVACY).map(([k, l]) => html`<option value=${k}>${l}</option>`)}</select><//>
+      <${Field} label="默认去片头" hint=${v.auto_trim ? `所有本地视频默认去掉开头 ${v.trim_seconds || 0} 秒再发布（单个视频在素材库里设置过“去片头”的以它为准）` : '关闭：只有在素材库里单独设置过“去片头”的视频才去'}>
+        <div class="row" style="gap:10px;align-items:center"><${Switch} checked=${v.auto_trim} onChange=${(x) => set('auto_trim', x)} label="开启" />
+          <input type="number" min="0" max="600" step="0.5" value=${v.trim_seconds} onInput=${(e) => set('trim_seconds', e.target.value)} style="width:90px" disabled=${!v.auto_trim} /> 秒</div><//>
       <${Field} label="去人声剪辑" hint=${v.remove_speech ? '发布时先检测讲话，只保留没人讲话的部分' : '保留讲话，整段发布'}>
         <${Switch} checked=${v.remove_speech} onChange=${(x) => set('remove_speech', x)} label=${v.remove_speech ? '剪掉讲话的部分' : '保留讲话'} /><//>
     </div>
