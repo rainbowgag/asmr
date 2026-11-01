@@ -10,6 +10,16 @@ export { h, render, Fragment, useState, useEffect, useRef, useCallback, useMemo 
 let csrf = '';
 export const setCsrf = (t) => { csrf = t || ''; };
 
+// one piece of a resumable upload (raw bytes); abortable through `signal`
+export async function putChunk(path, blob, signal) {
+  const r = await fetch('/api/v1' + path, { method: 'PUT', body: blob, signal, credentials: 'same-origin',
+    headers: { 'X-CSRF-Token': csrf, 'Content-Type': 'application/octet-stream' } });
+  const data = await r.json().catch(() => ({}));
+  if (r.status === 401) window.dispatchEvent(new CustomEvent('auth-lost'));
+  if (!r.ok) throw new ApiError(r.status, data);
+  return data;
+}
+
 // multipart upload with progress (fetch cannot report upload progress);
 // onXhr receives the request so the caller can abort() it
 export function uploadWithProgress(path, form, onProgress, onXhr) {

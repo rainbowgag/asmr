@@ -1,11 +1,12 @@
 """本地素材库：上传视频进素材库，再批量选择发布（可选模板、去人声、发布方式、每天几点几条）。"""
 from __future__ import annotations
 
+import json
 import re
 import uuid
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, File, UploadFile
+from fastapi import APIRouter, Depends, File, Request, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -14,11 +15,11 @@ from sqlalchemy.orm import Session
 from .. import settings_store
 from ..config import get_settings
 from ..core.geometry import LayoutError, resolve_layout
-from ..db import get_db
+from ..db import get_db, utcnow
 from ..jobs import states as S
 from ..jobs import uploads as U
 from ..media.ffmpeg import FFmpegError, ffprobe, run_ffmpeg
-from ..models import Channel, Job, MediaFile, RecordingSession, Template, TemplateVersion, User
+from ..models import Channel, Job, LibraryDownload, MediaFile, RecordingSession, Template, TemplateVersion, User
 from . import serializers as ser
 from .deps import APIError, audit, current_user
 from .files import frame_png_response
@@ -76,6 +77,7 @@ def _library(db: Session) -> list[dict]:
             "state": _item_state(mf, j), "job": ser.job(j) if j else None,
             "template_id": s.upload_template_id if tsrc == "item" else None,
             "template_name": tpl.name if tpl else None, "template_source": tsrc,
+            "intro_s": U.intro_seconds(db, s.id),
             "publish": {k: up.get(k) for k in ("use_template", "template_mode", "remove_speech", "privacy", "per_day",
                                                  "publish_slots")} if j else None,
             "attempts": len(jl)})
@@ -94,6 +96,7 @@ def _overview(db: Session) -> dict:
                                                .order_by(Job.id.desc()).limit(10))] if src else []
     return {"settings": cfg, "channels": channels, "templates": _templates(db), "items": _library(db),
             "library_shorts": settings_store.get(db, "library_shorts"), "library_shorts_jobs": shorts,
+            "downloads": _downloads(db),
             "auto_run": bool(settings_store.get(db, "auto_run")),
             "default_template": {"id": dt.id, "name": dt.name} if dt else None,
             "effective_channel_id": ch.id if ch is not None and ch.enabled else None,
@@ -331,3 +334,201 @@ def frame(sid: int, db: Session = Depends(get_db), u: User = Depends(current_use
     if mf is None:
         raise APIError(404, "no_media", "视频还在检查中或文件不存在")
     return frame_png_response(mf.path, min(10 * US, (mf.duration_us or 0) // 2), mf.width, mf.height)
+
+
+# ------------------------------------------------------- resumable uploads ---
+# The browser sends a file in pieces (PUT .../chunk?offset=N), so an upload can be
+# paused and resumed -- even after a page reload -- from the bytes already stored.
+CHUNK_MAX = 64 * 1024 * 1024
+
+
+def _partial_dir() -> Path:
+    d = get_settings().recordings_dir / "local_uploads" / "partial"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _partial(uid: str) -> tuple[Path, Path, dict]:
+    if not re.fullmatch(r"[0-9a-f]{24}", uid):
+        raise APIError(404, "not_found", "上传不存在")
+    meta_p, data_p = _partial_dir() / f"{uid}.json", _partial_dir() / f"{uid}.part"
+    if not meta_p.exists():
+        raise APIError(404, "not_found", "上传不存在或已过期，请重新上传")
+    return meta_p, data_p, json.loads(meta_p.read_text())
+
+
+class ChunkedIn(BaseModel):
+    filename: str = Field(min_length=1, max_length=255)
+    size: int = Field(gt=0, le=200 * 1024 ** 3)
+
+
+@router.get("/chunked")
+def chunked_list(u: User = Depends(current_user)):
+    """Unfinished uploads (to resume one, select the same file again)."""
+    out = []
+    for m in sorted(_partial_dir().glob("*.json")):
+        meta = json.loads(m.read_text())
+        part = m.with_suffix(".part")
+        out.append({**meta, "id": m.stem, "received": part.stat().st_size if part.exists() else 0})
+    return {"items": out}
+
+
+@router.post("/chunked")
+def chunked_start(body: ChunkedIn, u: User = Depends(current_user)):
+    name = Path(body.filename).name
+    if Path(name).suffix.lower() not in VIDEO_EXT:
+        raise APIError(422, "bad_type", "只支持 " + " / ".join(e[1:] for e in VIDEO_EXT) + " 视频")
+    for m in _partial_dir().glob("*.json"):     # same file again: resume it
+        meta = json.loads(m.read_text())
+        if meta["filename"] == name and meta["size"] == body.size:
+            part = m.with_suffix(".part")
+            return {"id": m.stem, "received": part.stat().st_size if part.exists() else 0}
+    uid = uuid.uuid4().hex[:24]
+    (_partial_dir() / f"{uid}.json").write_text(json.dumps({"filename": name, "size": body.size,
+                                                            "created_at": utcnow().isoformat()}))
+    (_partial_dir() / f"{uid}.part").touch()
+    return {"id": uid, "received": 0}
+
+
+@router.put("/chunked/{uid}")
+async def chunked_put(uid: str, offset: int, request: Request, u: User = Depends(current_user)):
+    meta_p, data_p, meta = _partial(uid)
+    have = data_p.stat().st_size
+    if offset != have:
+        raise APIError(409, "offset", f"服务器已收到 {have} 字节", retryable=True)
+    got = 0
+    with open(data_p, "ab") as f:
+        async for chunk in request.stream():
+            got += len(chunk)
+            if got > CHUNK_MAX or have + got > meta["size"]:
+                f.truncate(have)
+                raise APIError(413, "too_large", "分片过大")
+            f.write(chunk)
+    return {"received": have + got}
+
+
+@router.post("/chunked/{uid}/finish")
+def chunked_finish(uid: str, db: Session = Depends(get_db), u: User = Depends(current_user)):
+    meta_p, data_p, meta = _partial(uid)
+    if data_p.stat().st_size != meta["size"]:
+        raise APIError(409, "incomplete", "文件还没有传完")
+    name = meta["filename"]
+    ext = Path(name).suffix.lower()
+    dest = get_settings().recordings_dir / "local_uploads" / f"up_{uuid.uuid4().hex[:12]}{ext}"
+    try:
+        info = ffprobe(data_p, timeout=180)
+    except FFmpegError as e:
+        data_p.unlink(missing_ok=True)
+        meta_p.unlink(missing_ok=True)
+        raise APIError(422, "bad_media", f"无法读取视频：{e}")
+    if not info.has_video or not info.has_audio or info.duration_us < 2 * US:
+        data_p.unlink(missing_ok=True)
+        meta_p.unlink(missing_ok=True)
+        raise APIError(422, "bad_media", "视频必须同时包含画面和声音，且长于 2 秒")
+    data_p.rename(dest)
+    meta_p.unlink(missing_ok=True)
+    sess = U.add_library_item(db, dest, info.duration_us, name)
+    audit(db, u, "upload", sess.id, "upload_video", {"file": name, "duration_s": round(info.duration_us / US, 1)})
+    db.commit()
+    return {"ok": True, "id": sess.id, "duration_s": round(info.duration_us / US, 1),
+            "width": info.width, "height": info.height}
+
+
+@router.delete("/chunked/{uid}")
+def chunked_cancel(uid: str, u: User = Depends(current_user)):
+    meta_p, data_p, _ = _partial(uid)
+    data_p.unlink(missing_ok=True)
+    meta_p.unlink(missing_ok=True)
+    return {"ok": True}
+
+
+# -------------------------------------------------------- link downloads ---
+class DownloadIn(BaseModel):
+    urls: list[str] = Field(min_length=1, max_length=50)
+
+
+def _downloads(db: Session) -> list[dict]:
+    rows = db.scalars(select(LibraryDownload).order_by(LibraryDownload.id.desc()).limit(30)).all()
+    return [{"id": r.id, "url": r.url, "status": r.status, "progress": r.progress, "title": r.title,
+             "downloaded_bytes": r.downloaded_bytes, "total_bytes": r.total_bytes, "error": r.error,
+             "item_id": r.session_id, "created_at": ser.iso(r.created_at)} for r in rows]
+
+
+@router.post("/downloads")
+def add_downloads(body: DownloadIn, db: Session = Depends(get_db), u: User = Depends(current_user)):
+    """Download videos from links into the library (one at a time, in the background)."""
+    from ..jobs.downloads import check_url
+    bad, added = [], 0
+    for raw in body.urls:
+        raw = raw.strip()
+        if not raw:
+            continue
+        try:
+            db.add(LibraryDownload(url=check_url(raw)[:2000], status="queued"))
+            added += 1
+        except ValueError as e:
+            bad.append(f"{raw[:80]}：{e}")
+    if not added and bad:
+        raise APIError(422, "bad_url", "；".join(bad[:3]))
+    audit(db, u, "upload", "downloads", "add", {"count": added})
+    db.commit()
+    return {"added": added, "rejected": bad, **_overview(db)}
+
+
+@router.post("/downloads/{did}/cancel")
+def cancel_download(did: int, db: Session = Depends(get_db), u: User = Depends(current_user)):
+    r = db.get(LibraryDownload, did)
+    if r is None:
+        raise APIError(404, "not_found", "下载任务不存在")
+    if r.status in ("queued", "downloading"):
+        r.status = "canceled"
+    db.commit()
+    return _overview(db)
+
+
+@router.post("/downloads/{did}/retry")
+def retry_download(did: int, db: Session = Depends(get_db), u: User = Depends(current_user)):
+    r = db.get(LibraryDownload, did)
+    if r is None:
+        raise APIError(404, "not_found", "下载任务不存在")
+    if r.status in ("failed", "canceled"):
+        r.status, r.error, r.progress = "queued", None, 0.0
+    db.commit()
+    return _overview(db)
+
+
+@router.delete("/downloads/{did}")
+def remove_download(did: int, db: Session = Depends(get_db), u: User = Depends(current_user)):
+    r = db.get(LibraryDownload, did)
+    if r is not None and r.status not in ("queued", "downloading"):
+        db.delete(r)
+        db.commit()
+    return _overview(db)
+
+
+# ------------------------------------------------------------- trim intro ---
+class TrimIn(BaseModel):
+    ids: list[int] = Field(min_length=1, max_length=500)
+    seconds: float = Field(ge=0, le=3600)
+
+
+@router.post("/trim")
+def trim_intro(body: TrimIn, db: Session = Depends(get_db), u: User = Depends(current_user)):
+    """Cut the first N seconds of the selected library videos (0 = keep the whole video)."""
+    skipped = []
+    for sid in body.ids:
+        sess = db.get(RecordingSession, sid)
+        if sess is None or not sess.is_upload or sess.status == "deleted":
+            continue
+        j = U.live_job(U.item_jobs(db, [sid]).get(sid, []))
+        mf = db.scalar(select(MediaFile).where(MediaFile.session_id == sid).limit(1))
+        if j is not None:
+            skipped.append(f"{sess.title}：已在发布队列或已发布")
+            continue
+        if mf is not None and mf.duration_us and body.seconds * US >= mf.duration_us - 2 * US:
+            skipped.append(f"{sess.title}：视频只有 {mf.duration_us / US:.0f} 秒")
+            continue
+        U.set_intro(db, sid, body.seconds)
+    audit(db, u, "upload", ",".join(map(str, body.ids)), "trim_intro", {"seconds": body.seconds})
+    db.commit()
+    return {"skipped": skipped, **_overview(db)}

@@ -221,8 +221,30 @@ def create_library_short_jobs() -> int:
         return 1
 
 
+def create_library_publish_jobs() -> int:
+    """Auto-publish the local library: every day, queue uploads.per_day unpublished videos."""
+    from ..jobs import uploads
+    with session_scope() as db:
+        if not settings_store.get(db, "auto_run") or settings_store.get(db, "global_pause"):
+            return 0
+        if not settings_store.get(db, "uploads").get("auto_publish"):
+            return 0
+        before = db.scalar(select(func.count(Job.id)).where(Job.kind == "upload")) or 0
+        problems = uploads.auto_publish(db)
+        db.flush()
+        n = (db.scalar(select(func.count(Job.id)).where(Job.kind == "upload")) or 0) - before
+        if problems:
+            alerts.raise_alert(db, "job_failed", "system", "library_auto_publish",
+                               "素材库自动发布：有视频没能加入发布队列 —— " + "；".join(problems[:3]),
+                               severity="warning", object_name="本地素材库",
+                               detail={"action": "检查默认模板 / 发布频道设置，或在素材库里单独处理这些视频"})
+        else:
+            alerts.resolve_alert(db, "job_failed", "system", "library_auto_publish")
+        return n
+
+
 # ----------------------------------------------------------------- health ---
-SERVICES = ["recorder", "worker-media", "worker-render", "publisher", "notifier"]
+SERVICES = ["recorder", "worker-media", "worker-render", "worker-download", "publisher", "notifier"]
 
 
 def health_checks() -> None:
@@ -280,6 +302,7 @@ def main() -> None:
                 create_jobs()
                 create_short_jobs()
                 create_library_short_jobs()
+                create_library_publish_jobs()
                 last["jobs"] = t
             # planning is quick DB work: drain what is ready
             for _ in range(10):

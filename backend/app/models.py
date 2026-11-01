@@ -245,6 +245,22 @@ class Exclusion(Base):
     created_at: Mapped[datetime] = _ts(default=True)
 
 
+class LibraryDownload(Base):
+    """A video fetched from a link into the local library (worker-download)."""
+    __tablename__ = "library_downloads"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    url: Mapped[str] = mapped_column(String(2000))
+    status: Mapped[str] = mapped_column(String(16), default="queued", index=True)  # queued|downloading|done|failed|canceled
+    progress: Mapped[float] = mapped_column(Float, default=0.0)
+    downloaded_bytes: Mapped[int | None] = mapped_column(BigInteger)
+    total_bytes: Mapped[int | None] = mapped_column(BigInteger)
+    title: Mapped[str] = mapped_column(String(255), default="")
+    error: Mapped[str | None] = mapped_column(Text)
+    session_id: Mapped[int | None] = mapped_column(ForeignKey("recording_sessions.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = _ts(default=True)
+    updated_at: Mapped[datetime] = _ts(default=True)
+
+
 # ------------------------------------------------------------------ jobs ---
 class Job(Base):
     __tablename__ = "jobs"

@@ -18,6 +18,7 @@ from sqlalchemy.exc import IntegrityError
 
 from .. import settings_store
 from ..config import get_settings
+from ..core import intervals as iv
 from ..core import titles as T
 from ..core.geometry import LayoutError, resolve_layout
 from ..core.selection import select_ranges
@@ -143,8 +144,12 @@ def _plan_upload(db, job: Job, snap: dict) -> S.Outcome:
             raise S.Blocked("upload_all_speech", f"去掉讲话后只剩 {total / US:.0f} 秒，少于设置的最短 "
                                                  f"{float(up.get('min_total_seconds', 30)):.0f} 秒", "job_failed")
     else:
-        spans = [(f.session_offset_us, f.session_offset_us + int(f.duration_us))]
-        total = spans[0][1] - spans[0][0]
+        cut = [(e.start_us, e.end_us) for e in db.scalars(select(Exclusion).where(Exclusion.session_id == sid))]
+        spans = [s for s in iv.subtract([(f.session_offset_us, f.session_offset_us + int(f.duration_us))], cut)
+                 if s[1] - s[0] >= US]
+        if not spans:
+            raise S.Blocked("upload_trimmed", "去掉片头后没有剩下内容", "job_failed")
+        total = sum(b - a for a, b in spans)
     pieces = [{"order": i, "source_id": job.source_id, "session_id": sid, "start_us": a, "end_us": b}
               for i, (a, b) in enumerate(spans)]
     wd = work_dir(job.id)

@@ -182,7 +182,9 @@ export function Dashboard() {
       <${Switch} checked=${f.auto_publication} onChange=${(v) => setFlag('auto_publication', v)} label="自动公开/定时公开" />
       <${Switch} checked=${f.global_pause} onChange=${(v) => setFlag('global_pause', v)} label="全局暂停新任务" />
       <span class="muted small">暂停不会中断正在合成或上传中的文件</span>
-    </div></div>
+    </div>
+    ${!f.auto_publication && html`<div class="notice warn" style="margin:12px 0 0">“自动公开/定时公开”已关闭：做好的视频会上传到 YouTube，但都保持<b>私享</b>，不会公开。需要自动发布时请打开它。</div>`}
+    ${!f.auto_run && html`<div class="notice warn" style="margin:12px 0 0">“自动运行”已关闭：不会自动创建新的长视频、Shorts 任务，也不会自动发布素材库。</div>`}</div>
     <${Checklist} dash=${d} />
     <${DurationSettings} />
     <${ShortsSettings} />

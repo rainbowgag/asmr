@@ -131,6 +131,19 @@ def render_tick() -> bool:
     return queue.run_once("render", handlers_for("render"))
 
 
+def download_tick() -> bool:
+    from ..jobs import downloads
+    return downloads.run_one()
+
+
+def _requeue_interrupted_downloads() -> None:
+    """A restart in the middle of a download: start it again."""
+    from ..models import LibraryDownload
+    with session_scope() as db:
+        for r in db.scalars(select(LibraryDownload).where(LibraryDownload.status == "downloading")):
+            r.status, r.progress = "queued", 0.0
+
+
 def main() -> None:
     setup_logging("worker")
     install_signals()
@@ -138,7 +151,9 @@ def main() -> None:
         os.nice(5)
     except OSError:
         pass
+    _requeue_interrupted_downloads()
     run_threads({
         "media": lambda: loop("worker-media", media_tick, idle_s=5),
         "render": lambda: loop("worker-render", render_tick, idle_s=5),
+        "download": lambda: loop("worker-download", download_tick, idle_s=5),
     })

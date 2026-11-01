@@ -19,8 +19,8 @@ from sqlalchemy.orm import Session
 from .. import settings_store
 from ..core.geometry import LayoutError, resolve_layout
 from ..db import utcnow
-from ..models import (Channel, Job, LiveSource, MediaFile, Publication, RangeReservation, RecordingSession, Template,
-                      TemplateVersion)
+from ..models import (Channel, Exclusion, Job, LiveSource, MediaFile, Publication, RangeReservation,
+                      RecordingSession, Template, TemplateVersion)
 from . import states as S
 
 UPLOAD_PLATFORM = "upload"
@@ -224,3 +224,63 @@ def create_upload_job(db: Session, path: Path, duration_us: int, filename: str, 
     sess = add_library_item(db, path, duration_us, filename)
     return publish_item(db, sess, {"use_template": use_template, "template_id": template_id,
                                    "remove_speech": remove_speech, "title": title, **opts})
+
+
+INTRO = "intro"
+
+
+def intro_seconds(db: Session, sess_id: int) -> float:
+    e = db.scalar(select(Exclusion).where(Exclusion.session_id == sess_id, Exclusion.reason == INTRO))
+    return round((e.end_us - e.start_us) / 1_000_000, 1) if e else 0.0
+
+
+def set_intro(db: Session, sess_id: int, seconds: float) -> None:
+    """Cut the first ``seconds`` of a library video (0 removes the cut).  Stored as an
+    exclusion, so long-video publishing and library Shorts both skip it."""
+    for e in db.scalars(select(Exclusion).where(Exclusion.session_id == sess_id, Exclusion.reason == INTRO)):
+        db.delete(e)
+    if seconds > 0:
+        db.add(Exclusion(session_id=sess_id, start_us=0, end_us=int(seconds * 1_000_000), reason=INTRO))
+    db.flush()
+
+
+def auto_publish(db: Session) -> list[str]:
+    """Queue today's share of unpublished library videos (uploads.auto_publish).
+    Returns a note per video that could not be queued."""
+    cfg = settings_store.get(db, "uploads")
+    per_day = max(1, int(cfg.get("per_day", 1)))
+    from datetime import datetime, timezone
+    from zoneinfo import ZoneInfo
+    from ..config import get_settings
+    tz = ZoneInfo(get_settings().timezone)
+    day0 = datetime.now(tz).replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc)
+    queued_today = sum(1 for jobs in item_jobs(db).values() for j in jobs
+                       if j.created_at >= day0 and j.hold != S.CANCELED)
+    want = per_day - queued_today
+    if want <= 0:
+        return []
+    src = upload_source_id(db)
+    if src is None:
+        return []
+    owned = {sid for sid, jobs in item_jobs(db).items() if live_job(jobs) is not None}
+    opts = {k: cfg.get(k) for k in ("channel_id", "template_mode", "template_id", "remove_speech", "title_mode",
+                                     "privacy", "per_day", "publish_slots")}
+    opts["use_template"] = cfg.get("template_mode", "item") != "none"
+    problems = []
+    for sess in db.scalars(select(RecordingSession).where(RecordingSession.source_id == src,
+                                                          RecordingSession.status != "deleted")
+                          .order_by(RecordingSession.id)):
+        if want <= 0:
+            break
+        if sess.id in owned:
+            continue
+        mf = db.scalar(select(MediaFile).where(MediaFile.session_id == sess.id, MediaFile.status == "ok").limit(1))
+        if mf is None:
+            continue
+        try:
+            with db.begin_nested():
+                publish_item(db, sess, opts)
+            want -= 1
+        except UploadError as e:
+            problems.append(f"{sess.title}：{e}")
+    return problems

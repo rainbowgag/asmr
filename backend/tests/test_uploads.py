@@ -415,3 +415,87 @@ def test_mail_error_explains_login_problems(monkeypatch):
     with pytest.raises(mailer.MailError) as e:
         mailer.send_mail({**cfg, "username": "a@gmail.com"}, "x", ["b@example.com"], "s", "b")
     assert "用户名或密码不被接受" in str(e.value)
+
+
+def test_resumable_upload(up_world, client, tmp_path):
+    """Pieces, a wrong offset (paused / reloaded page), resume by re-announcing the file, finish."""
+    data = make_broadcast(tmp_path / "chunked.ts", 8, speech_at=[]).read_bytes()
+    r = client.post("/api/v1/uploads/chunked", json={"filename": "chunked.ts", "size": len(data)})
+    uid = r.json()["id"]
+    half = len(data) // 2
+    h = {"Content-Type": "application/octet-stream"}
+    assert client.put(f"/api/v1/uploads/chunked/{uid}?offset=0", content=data[:half], headers=h).json()["received"] == half
+    assert client.put(f"/api/v1/uploads/chunked/{uid}?offset=0", content=data[half:], headers=h).status_code == 409
+    again = client.post("/api/v1/uploads/chunked", json={"filename": "chunked.ts", "size": len(data)}).json()
+    assert again == {"id": uid, "received": half}                   # resume where it stopped
+    assert client.post(f"/api/v1/uploads/chunked/{uid}/finish").status_code == 409   # not complete yet
+    client.put(f"/api/v1/uploads/chunked/{uid}?offset={half}", content=data[half:], headers=h)
+    r = client.post(f"/api/v1/uploads/chunked/{uid}/finish")
+    assert r.status_code == 200, r.text
+    assert any(i["id"] == r.json()["id"] for i in client.get("/api/v1/uploads").json()["items"])
+    assert all(x["id"] != uid for x in client.get("/api/v1/uploads/chunked").json()["items"])
+    # cancelling an unfinished one removes it
+    uid2 = client.post("/api/v1/uploads/chunked", json={"filename": "other.mp4", "size": 10}).json()["id"]
+    assert client.delete(f"/api/v1/uploads/chunked/{uid2}").status_code == 200
+    assert client.post(f"/api/v1/uploads/chunked/{uid2}/finish").status_code == 404
+
+
+def test_download_from_link(up_world, client, monkeypatch, tmp_path):
+    from app.jobs import downloads
+    r = client.post("/api/v1/uploads/downloads", json={"urls": ["http://127.0.0.1/x.mp4"]})
+    assert r.status_code == 422                                     # internal addresses are refused
+    r = client.post("/api/v1/uploads/downloads", json={"urls": ["https://example.com/v.mp4"]})
+    assert r.status_code == 200 and r.json()["added"] == 1
+    src = make_broadcast(tmp_path / "net.ts", 6, speech_at=[])
+
+    def fake_fetch(row_id, url, dest_dir):
+        out = dest_dir / "dl_test.ts"
+        out.write_bytes(src.read_bytes())
+        return out, "网络上的视频"
+    monkeypatch.setattr(downloads, "_fetch", fake_fetch)
+    monkeypatch.setattr(downloads, "disk_free_gb", lambda: 100.0)
+    assert downloads.run_one() is True
+    d = client.get("/api/v1/uploads").json()
+    row = next(x for x in d["downloads"] if x["url"] == "https://example.com/v.mp4")
+    assert row["status"] == "done" and row["item_id"], row
+    assert next(i for i in d["items"] if i["id"] == row["item_id"])["filename"] == "网络上的视频.ts"
+    assert downloads.run_one() is False                             # nothing left
+
+
+def test_trim_intro_and_auto_publish(up_world, client, tmp_path):
+    from app import settings_store
+    from app.db import session_scope
+    from app.jobs import handlers as H
+    from app.jobs import uploads as U
+    from app.media.ffmpeg import ffprobe
+    from app.models import Job
+    from app.services import scheduler
+    clip = make_broadcast(tmp_path / "intro.ts", 20, speech_at=[])
+    with session_scope() as db:
+        sid = U.add_library_item(db, clip, ffprobe(clip).duration_us, "intro.ts").id
+    _run_media()
+    r = client.post("/api/v1/uploads/trim", json={"ids": [sid], "seconds": 5})
+    assert next(i for i in r.json()["items"] if i["id"] == sid)["intro_s"] == 5
+    assert client.post("/api/v1/uploads/trim", json={"ids": [sid], "seconds": 30}).json()["skipped"]  # longer than the video
+    # auto-publish: today's share of unpublished videos is queued with the library defaults
+    with session_scope() as db:
+        settings_store.put(db, "auto_run", True)
+        settings_store.replace(db, "uploads", {"auto_publish": True, "per_day": 50, "channel_id": up_world["channel"],
+                                               "template_mode": "none", "remove_speech": False, "privacy": "private"})
+    try:
+        assert scheduler.create_library_publish_jobs() >= 1
+        with session_scope() as db:
+            mine = [j for jobs in U.item_jobs(db, [sid]).values() for j in jobs]
+            assert len(mine) == 1 and mine[0].template_version_id is None
+            mine[0].next_run_at = None
+            jid = mine[0].id
+        _drain("planner", H.handlers_for("planner"))
+        with session_scope() as db:
+            plan = db.get(Job, jid).output["plan"]
+            assert plan["pieces"][0]["start_us"] == 5 * US                # the intro is skipped
+            assert abs(plan["total_us"] - (ffprobe(clip).duration_us - 5 * US)) < US
+            db.get(Job, jid).hold = "CANCELED"
+    finally:
+        with session_scope() as db:
+            settings_store.put(db, "auto_run", False)
+            settings_store.replace(db, "uploads", {"auto_publish": False, "per_day": 2})

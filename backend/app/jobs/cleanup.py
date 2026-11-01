@@ -156,6 +156,13 @@ def run(dry_run: bool = False) -> dict:
                 f.status, f.deleted_at = "deleted", now
                 deleted_media += 1
 
+        # --- library uploads that were paused and never resumed
+        partial = get_settings().recordings_dir / "local_uploads" / "partial"
+        if partial.exists():
+            for p in partial.iterdir():
+                if time.time() - p.stat().st_mtime > 3 * 86400 and not dry_run:
+                    freed += _rm(p)
+
         # --- previews, sessions, auth leftovers
         prev = get_settings().previews_dir
         if prev.exists():

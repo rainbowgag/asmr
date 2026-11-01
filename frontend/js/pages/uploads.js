@@ -1,4 +1,4 @@
-import { html, useState, useEffect, useRef, post, put, del, Btn, Badge, jobState, Field, Modal, Switch, TagInput, useApi, useInterval, fmtTime, fmtAgo, fmtBytes, fmtDur, toast, toastErr, uploadWithProgress, go } from '../lib.js';
+import { html, useState, useEffect, useRef, post, put, del, Btn, Badge, jobState, Field, Modal, Switch, TagInput, useApi, useInterval, fmtTime, fmtAgo, fmtBytes, fmtDur, toast, toastErr, putChunk, go } from '../lib.js';
 
 const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
 const ITEM_STATE = {
@@ -9,48 +9,75 @@ const PRIVACY = { scheduled: '按时间定时公开', public: '上传后立即�
 const FILTERS = [['all', '全部'], ['idle', '未发布'], ['publishing', '发布中'], ['done', '已发布'], ['problem', '需处理']];
 
 // ------------------------------------------------------------- upload queue ---
+// Files go up in 8 MB pieces, so each one can be paused and resumed (also after a
+// page reload: select the same file again and it continues where it stopped).
+const CHUNK = 8 * 1024 * 1024;
+const UP_LABEL = { wait: '待上传', paused: '已暂停', cancel: '已取消' };
+
 function UploadQueue({ onUploaded }) {
-  const [files, setFiles] = useState([]);       // {key, file, progress, state: wait|up|done|err|cancel, msg}
-  const [busy, setBusy] = useState(false);
+  const [files, setFiles] = useState([]);   // {key, file, progress, state: wait|up|paused|done|err|cancel, msg, uid}
   const [drag, setDrag] = useState(false);
-  const xhr = useRef(null);
-  const stop = useRef(false);
+  const [busy, setBusy] = useState(false);
   const latest = useRef([]);
   latest.current = files;
-  const add = (list) => setFiles((f) => [...f, ...[...list].map((file) => ({ key: Math.random(), file, progress: 0, state: 'wait', msg: '' }))]);
-  const upd = (key, x) => setFiles((f) => f.map((y) => (y.key === key ? { ...y, ...x } : y)));
-  const start = async () => {
-    setBusy(true); stop.current = false;
-    let ok = 0;
-    for (const f of [...latest.current]) {
-      if (stop.current) break;
-      const cur = latest.current.find((y) => y.key === f.key);
-      if (!cur || cur.state !== 'wait') continue;          // cancelled / removed meanwhile
-      const fd = new FormData();
-      fd.append('file', f.file);
-      upd(f.key, { state: 'up', msg: '' });
+  const cur = useRef(null);                  // {key, ctrl} of the piece in flight
+  const running = useRef(false);
+  const held = useRef(false);                // "全部暂停"
+  const get = (key) => latest.current.find((y) => y.key === key);
+  const upd = (key, x) => setFiles((f) => { const n = f.map((y) => (y.key === key ? { ...y, ...x } : y)); latest.current = n; return n; });
+  const add = (list) => setFiles((f) => { const n = [...f, ...[...list].map((file) => ({ key: Math.random(), file, progress: 0, state: 'wait', msg: '' }))]; latest.current = n; return n; });
+
+  const uploadOne = async (key) => {
+    const f = get(key).file;
+    upd(key, { state: 'up', msg: '' });
+    const begin = await post('/uploads/chunked', { filename: f.name, size: f.size });
+    let off = begin.received;
+    upd(key, { uid: begin.id, progress: off / f.size });
+    while (off < f.size) {
+      if (get(key)?.state !== 'up') return false;          // paused / cancelled meanwhile
+      const ctrl = new AbortController();
+      cur.current = { key, ctrl };
       try {
-        const r = await uploadWithProgress('/uploads', fd, (p) => upd(f.key, { progress: p }), (x) => { xhr.current = { key: f.key, x }; });
-        upd(f.key, { state: 'done', progress: 1, msg: `${fmtDur(r.duration_s * 1e6)} · ${r.width}×${r.height}` });
-        ok++;
-      } catch (e) { upd(f.key, e.cancelled ? { state: 'cancel', msg: '' } : { state: 'err', msg: e.message }); }
-      xhr.current = null;
+        off = (await putChunk(`/uploads/chunked/${begin.id}?offset=${off}`, f.slice(off, off + CHUNK), ctrl.signal)).received;
+      } catch (e) {
+        if (ctrl.signal.aborted) return false;
+        if (e.status === 409) { off = (await post('/uploads/chunked', { filename: f.name, size: f.size })).received; continue; }
+        throw e;
+      } finally { cur.current = null; }
+      upd(key, { progress: off / f.size });
     }
-    setBusy(false);
+    upd(key, { msg: '服务器检查中…' });
+    const r = await post(`/uploads/chunked/${begin.id}/finish`);
+    upd(key, { state: 'done', progress: 1, msg: `${fmtDur(r.duration_s * 1e6)} · ${r.width}×${r.height}` });
+    return true;
+  };
+  const run = async () => {
+    if (running.current) return;
+    running.current = true; setBusy(true);
+    let ok = 0;
+    for (;;) {
+      const next = !held.current && latest.current.find((y) => y.state === 'wait');
+      if (!next) break;
+      try { if (await uploadOne(next.key)) ok++; } catch (e) { upd(next.key, { state: 'err', msg: e.message }); }
+    }
+    running.current = false; setBusy(false);
     if (ok) { toast(`已加入素材库 ${ok} 个视频`, 'ok'); onUploaded(); }
   };
-  const cancelOne = (key) => {
-    if (xhr.current && xhr.current.key === key) xhr.current.x.abort();
-    else upd(key, { state: 'cancel' });
+  const stopCurrent = (key) => { if (cur.current && (key == null || cur.current.key === key)) cur.current.ctrl.abort(); };
+  const pause = (key) => { upd(key, { state: 'paused' }); stopCurrent(key); };
+  const resume = (key) => { upd(key, { state: 'wait', msg: '' }); held.current = false; run(); };
+  const cancel = async (key) => {
+    const f = get(key);
+    upd(key, { state: 'cancel' }); stopCurrent(key);
+    if (f?.uid) await del(`/uploads/chunked/${f.uid}`).catch(() => {});
   };
-  const cancelAll = () => {
-    stop.current = true;
-    setFiles((all) => all.map((y) => (y.state === 'wait' ? { ...y, state: 'cancel' } : y)));
-    if (xhr.current) xhr.current.x.abort();
-  };
-  const waiting = files.filter((f) => f.state === 'wait').length;
+  const pauseAll = () => { held.current = true; latest.current.forEach((y) => { if (y.state === 'wait' || y.state === 'up') upd(y.key, { state: 'paused' }); }); stopCurrent(); };
+  const resumeAll = () => { held.current = false; latest.current.forEach((y) => { if (y.state === 'paused') upd(y.key, { state: 'wait' }); }); run(); };
+  const cancelAll = () => { if (!confirm('取消全部未完成的上传？已传的部分会删除。')) return; latest.current.forEach((y) => { if (['wait', 'up', 'paused', 'err'].includes(y.state)) cancel(y.key); }); };
+  const n = (st) => files.filter((f) => f.state === st).length;
+  const open = files.filter((f) => ['wait', 'up', 'paused', 'err'].includes(f.state)).length;
   return html`<div class="card"><h2>上传到素材库</h2>
-    <p class="muted small" style="margin-top:0">视频先进入下面的“本地素材库”，不会马上发布。在素材库里勾选视频再批量选择发布方式；也可以在模板编辑器里用它们对齐画面。</p>
+    <p class="muted small" style="margin-top:0">视频先进入下面的“本地素材库”，不会马上发布。上传可以随时暂停、继续；刷新页面后重新选择同一个文件，会从断点继续。</p>
     <label class=${'dropzone' + (drag ? ' on' : '')} onDragOver=${(e) => { e.preventDefault(); setDrag(true); }}
       onDragLeave=${() => setDrag(false)} onDrop=${(e) => { e.preventDefault(); setDrag(false); add(e.dataTransfer.files); }}>
       <input type="file" multiple accept="video/*,.ts,.flv,.mkv" hidden onChange=${(e) => { add(e.target.files); e.target.value = ''; }} />
@@ -58,20 +85,75 @@ function UploadQueue({ onUploaded }) {
     </label>
     ${files.length > 0 && html`<table class="table" style="margin-top:10px"><tbody>
       ${files.map((f) => html`<tr key=${f.key}>
-        <td style="max-width:320px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title=${f.file.name}>${f.file.name}</td>
+        <td style="max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title=${f.file.name}>${f.file.name}</td>
         <td class="muted small">${fmtBytes(f.file.size)}</td>
-        <td style="width:220px"><div class=${'bar' + (f.state === 'err' ? ' err' : '')} style="margin-top:4px"><i style=${`width:${Math.round(f.progress * 100)}%`}></i></div></td>
-        <td class="small">${{ wait: '待上传', cancel: html`<span class="muted">已取消</span>`, done: html`<span class="badge b-ok">已入库</span> ${f.msg}`,
-          err: html`<span class="badge b-err">失败</span> ${f.msg}` }[f.state] || `${Math.round(f.progress * 100)}%${f.progress >= 1 ? ' · 服务器检查中…' : ''}`}</td>
+        <td style="width:200px"><div class=${'bar' + (f.state === 'err' ? ' err' : f.state === 'paused' ? ' warn' : '')} style="margin-top:4px"><i style=${`width:${Math.round(f.progress * 100)}%`}></i></div></td>
+        <td class="small">${f.state === 'done' ? html`<span class="badge b-ok">已入库</span> ${f.msg}` : f.state === 'err' ? html`<span class="badge b-err">失败</span> ${f.msg}`
+          : html`${UP_LABEL[f.state] || ''}${f.state === 'up' || f.state === 'paused' ? ` ${Math.round(f.progress * 100)}%` : ''}${f.msg ? ` · ${f.msg}` : ''}`}</td>
         <td style="white-space:nowrap">
-          ${(f.state === 'wait' || f.state === 'up') && html`<button class="btn ghost sm" onClick=${() => cancelOne(f.key)}>取消</button>`}
-          ${!busy && f.state !== 'up' && html`<button class="btn ghost sm" onClick=${() => setFiles(files.filter((y) => y.key !== f.key))}>移除</button>`}</td>
+          ${(f.state === 'up' || f.state === 'wait') && html`<button class="btn ghost sm" onClick=${() => pause(f.key)}>暂停</button>`}
+          ${(f.state === 'paused' || f.state === 'err') && html`<button class="btn ghost sm" onClick=${() => resume(f.key)}>${f.state === 'err' ? '重试' : '继续'}</button>`}
+          ${['wait', 'up', 'paused', 'err'].includes(f.state) && html`<button class="btn ghost sm" onClick=${() => cancel(f.key)}>取消</button>`}
+          ${(f.state === 'done' || f.state === 'cancel') && html`<button class="btn ghost sm" onClick=${() => setFiles(files.filter((y) => y.key !== f.key))}>移除</button>`}</td>
       </tr>`)}</tbody></table>
-      <div class="row" style="margin-top:10px"><span class="spacer" style="flex:1"></span>
-        ${busy ? html`<${Btn} kind="danger" onClick=${cancelAll}>全部取消<//>` :
-          html`<${Btn} onClick=${() => setFiles(files.filter((f) => f.state === 'wait' || f.state === 'up'))}>清除已完成/已取消<//>`}
-        <${Btn} kind="primary" disabled=${busy || !waiting} onClick=${start}>${busy ? '上传中…（请不要关闭页面）' : `开始上传${waiting ? `（${waiting} 个）` : ''}`}<//></div>`}
+      <div class="row" style="margin-top:10px;gap:8px;flex-wrap:wrap">
+        <span class="small muted">上传中 ${n('up')} · 等待 ${n('wait')} · 暂停 ${n('paused')} · 完成 ${n('done')}</span><span class="spacer" style="flex:1"></span>
+        ${(busy || n('wait')) > 0 && html`<${Btn} onClick=${pauseAll}>全部暂停<//>`}
+        ${n('paused') > 0 && html`<${Btn} onClick=${resumeAll}>全部继续<//>`}
+        ${open > 0 && html`<${Btn} kind="danger" onClick=${cancelAll}>全部取消<//>`}
+        ${!busy && files.some((f) => f.state === 'done' || f.state === 'cancel') && html`<${Btn} onClick=${() => setFiles(files.filter((f) => !['done', 'cancel'].includes(f.state)))}>清除已完成<//>`}
+        <${Btn} kind="primary" disabled=${busy || !n('wait')} onClick=${() => { held.current = false; run(); }}>${busy ? '上传中…' : `开始上传${n('wait') ? `（${n('wait')} 个）` : ''}`}<//></div>`}
   </div>`;
+}
+
+// ------------------------------------------------------------ link downloads ---
+const DL_STATE = { queued: ['b-info', '排队中'], downloading: ['b-accent', '下载中'], done: ['b-ok', '已入库'], failed: ['b-err', '失败'], canceled: ['', '已取消'] };
+
+function Downloads({ data, setData, reload }) {
+  const [text, setText] = useState('');
+  const active = data.downloads.some((d) => d.status === 'queued' || d.status === 'downloading');
+  useInterval(() => { if (active) reload(); }, 3000);
+  const submit = async () => {
+    const urls = text.split(/\s+/).map((x) => x.trim()).filter(Boolean);
+    if (!urls.length) return;
+    const r = await post('/uploads/downloads', { urls });
+    setData(r); setText('');
+    toast(`已加入下载 ${r.added} 个${r.rejected.length ? `，${r.rejected.length} 个链接不可用` : ''}`, r.rejected.length ? 'err' : 'ok');
+  };
+  const act = async (path) => setData(await post(path));
+  return html`<div class="card"><h2>从链接下载到素材库</h2>
+    <p class="muted small" style="margin-top:0">粘贴视频链接（每行一个）：B 站、YouTube 等视频网站的页面链接，或 .mp4 等视频文件直链。服务器在后台逐个下载，下载完成自动进入素材库。</p>
+    <textarea rows="3" value=${text} onInput=${(e) => setText(e.target.value)} placeholder="https://www.bilibili.com/video/BV...&#10;https://example.com/video.mp4" style="width:100%"></textarea>
+    <div class="row" style="margin-top:8px"><span class="spacer" style="flex:1"></span><${Btn} kind="primary" disabled=${!text.trim()} onClick=${submit}>开始下载<//></div>
+    ${data.downloads.length > 0 && html`<table class="table small" style="margin-top:10px"><tbody>
+      ${data.downloads.map((d) => html`<tr key=${d.id}>
+        <td style="max-width:320px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title=${d.url}>${d.title || d.url}</td>
+        <td><span class=${'badge ' + DL_STATE[d.status][0]}>${DL_STATE[d.status][1]}</span></td>
+        <td style="width:180px">${d.status === 'downloading' && html`<div class="bar"><i style=${`width:${Math.round(d.progress * 100)}%`}></i></div>
+          <div class="muted">${d.downloaded_bytes ? fmtBytes(d.downloaded_bytes) : ''}${d.total_bytes ? ` / ${fmtBytes(d.total_bytes)}` : ''}</div>`}
+          ${d.status === 'failed' && html`<span class="err-text" title=${d.error}>${(d.error || '').slice(0, 80)}</span>`}</td>
+        <td style="white-space:nowrap">
+          ${(d.status === 'queued' || d.status === 'downloading') && html`<button class="btn ghost sm" onClick=${() => act(`/uploads/downloads/${d.id}/cancel`)}>取消</button>`}
+          ${(d.status === 'failed' || d.status === 'canceled') && html`<button class="btn ghost sm" onClick=${() => act(`/uploads/downloads/${d.id}/retry`)}>重试</button>`}
+          ${!['queued', 'downloading'].includes(d.status) && html`<button class="btn ghost sm" onClick=${async () => setData(await del(`/uploads/downloads/${d.id}`))}>移除</button>`}</td>
+      </tr>`)}</tbody></table>`}
+  </div>`;
+}
+
+// --------------------------------------------------------------- trim intro ---
+function TrimDialog({ items, onClose, onDone }) {
+  const [sec, setSec] = useState(items.length === 1 && items[0].intro_s ? items[0].intro_s : 10);
+  const go = async (s) => {
+    const r = await post('/uploads/trim', { ids: items.map((x) => x.id), seconds: +s || 0 });
+    onDone(r);
+    if (r.skipped.length) toastErr(`有 ${r.skipped.length} 个没有修改：${r.skipped[0]}`); else toast(+s ? `已设置去掉前 ${+s} 秒` : '已取消去片头', 'ok');
+    onClose();
+  };
+  return html`<${Modal} title=${`去片头（${items.length} 个视频）`} onClose=${onClose}
+    footer=${html`<${Btn} onClick=${() => go(0)}>不去片头<//><${Btn} kind="primary" onClick=${() => go(sec)}>确定<//>`}>
+    <${Field} label="去掉视频开头的秒数" hint="发布长视频和截取 Shorts 时都会跳过这一段；可以随时修改或取消">
+      <input type="number" min="0" max="3600" step="0.5" value=${sec} onInput=${(e) => setSec(e.target.value)} style="max-width:160px" /> 秒<//>
+  <//>`;
 }
 
 // ----------------------------------------------------------- publish dialog ---
@@ -176,6 +258,7 @@ function Library({ data, reload, setData }) {
   const [filter, setFilter] = useState('all');
   const [dialog, setDialog] = useState(null);
   const [tplFor, setTplFor] = useState(null);
+  const [trim, setTrim] = useState(null);
   const isDone = (x) => x.state === 'published' || x.state === 'uploaded_private';
   const match = (x) => filter === 'all' || (filter === 'done' ? isDone(x) : x.state === filter);
   const items = data.items.filter(match);
@@ -204,6 +287,7 @@ function Library({ data, reload, setData }) {
       <div class="tabs" style="margin:0">${FILTERS.map(([k, l]) => html`<button class=${filter === k ? 'on' : ''} onClick=${() => setFilter(k)}>${l}${k !== 'all' && counts[k] ? ` ${counts[k]}` : ''}</button>`)}</div>
       <span class="spacer" style="flex:1"></span>
       ${allIdle.length > 0 && html`<${Btn} sm onClick=${() => setSel(chosen.length === allIdle.length ? new Set() : new Set(allIdle.map((x) => x.id)))}>${chosen.length === allIdle.length ? '取消全选' : `全选未发布（${allIdle.length}）`}<//>`}
+      <${Btn} sm disabled=${!chosen.length} onClick=${() => setTrim(chosen)}>去片头${chosen.length ? `（${chosen.length}）` : ''}<//>
       <${Btn} sm kind="danger" disabled=${!chosen.length} onClick=${() => remove(chosen)}>删除所选<//>
       <${Btn} kind="primary" disabled=${!chosen.length} onClick=${() => setDialog(chosen.map((x) => x.id))}>发布所选${chosen.length ? `（${chosen.length}）` : ''}<//>
     </div>
@@ -213,7 +297,8 @@ function Library({ data, reload, setData }) {
         <td><input type="checkbox" disabled=${!selectable(x)} checked=${sel.has(x.id) && selectable(x)} onChange=${() => toggle(x.id)} /></td>
         <td style="width:96px">${x.file_ok ? html`<img src=${`/api/v1/uploads/${x.id}/thumb.jpg`} loading="lazy" style="width:88px;height:50px;object-fit:cover;border-radius:6px;background:var(--panel-2)" />` : html`<div class="muted small">${x.file_deleted ? '已删除' : '—'}</div>`}</td>
         <td style="max-width:260px"><div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title=${x.filename}>${x.filename}</div>
-          <div class="small muted">${x.duration_s != null ? fmtDur(x.duration_s * 1e6) : '—'}${x.width ? ` · ${x.width}×${x.height}` : ''}${x.size ? ` · ${fmtBytes(x.size)}` : ''} · ${fmtAgo(x.created_at)}</div></td>
+          <div class="small muted">${x.duration_s != null ? fmtDur(x.duration_s * 1e6) : '—'}${x.width ? ` · ${x.width}×${x.height}` : ''}${x.size ? ` · ${fmtBytes(x.size)}` : ''} · ${fmtAgo(x.created_at)}</div>
+          ${x.intro_s > 0 && html`<div class="small"><span class="badge b-info">去片头 ${x.intro_s} 秒</span></div>`}</td>
         <td class="small" style="min-width:150px">${x.state === 'idle' && data.templates.length ? html`<select value=${x.template_id || ''} onChange=${(e) => setTpl(x, e.target.value)} style="max-width:180px">
             <option value="">${data.default_template ? `默认：${data.default_template.name}` : '默认（未设置）'}</option>
             ${data.templates.map((t) => html`<option value=${t.id}>${t.name}</option>`)}</select>`
@@ -229,6 +314,7 @@ function Library({ data, reload, setData }) {
           ${x.file_ok && html`<${Btn} sm kind="ghost" onClick=${() => setTplFor(x)}>做模板<//>`}
           ${x.state !== 'publishing' && html`<${Btn} sm kind="ghost" onClick=${() => remove([x])}>${x.file_deleted ? '移除记录' : '删除'}<//>`}</td>
       </tr>`)}</tbody></table></div>`}
+    ${trim && html`<${TrimDialog} items=${trim} onClose=${() => setTrim(null)} onDone=${(r) => { setData(r); setSel(new Set()); }} />`}
     ${tplFor && html`<${TemplateFor} item=${tplFor} templates=${data.templates} onClose=${() => setTplFor(null)} />`}
     ${dialog && html`<${PublishDialog} data=${data} ids=${dialog} onClose=${() => setDialog(null)} onDone=${() => { setSel(new Set()); reload(); }} />`}
   </div>`;
@@ -285,12 +371,15 @@ function SettingsCard({ data, onSaved }) {
       content_tags_ja: v.content_tags_ja, content_tags_en: v.content_tags_en, description: v.description,
       min_total_seconds: +v.min_total_seconds || 30, delete_after_publish: !!v.delete_after_publish,
       template_id: v.template_id ? +v.template_id : null,
-      per_day: +v.per_day || 1, privacy: v.privacy, remove_speech: !!v.remove_speech,
+      per_day: +v.per_day || 1, privacy: v.privacy, remove_speech: !!v.remove_speech, auto_publish: !!v.auto_publish,
       publish_slots: (v.publish_slots || []).filter((x) => HHMM.test(x)).length ? v.publish_slots.filter((x) => HHMM.test(x)) : ['20:00'],
     });
     setDirty(false); onSaved(r); toast('已保存', 'ok');
   };
   return html`<div class="card"><h2>素材库设置 ${dirty && html`<span class="badge b-warn">未保存</span>`}</h2>
+    <div class="notice ${v.auto_publish ? 'ok' : 'info'}" style="display:flex;gap:12px;align-items:center">
+      <${Switch} checked=${v.auto_publish} onChange=${(x) => set('auto_publish', x)} label="自动发布素材库" />
+      <span class="small">${v.auto_publish ? `每天自动把 ${v.per_day} 个还没发布的视频（按上传先后）加入发布队列，用下面的默认设置发布。` : '关闭时，素材库里的视频只有点“发布所选”才会发布。'}${v.auto_publish && !data.auto_run ? ' 需要仪表盘的“自动运行”已打开。' : ''}</span></div>
     <${Field} label="默认模板" hint=${data.templates.length ? '没有单独设置模板的视频，发布时用这个模板（也可以在“模板编辑器”列表里设置）' : '还没有模板：在素材库点“做模板”新建一个'}>
       <select value=${v.template_id || ''} onChange=${(e) => set('template_id', e.target.value)} style="max-width:320px">
         <option value="">— 不设置 —</option>
@@ -330,6 +419,7 @@ export function Uploads() {
       <a class="btn ghost sm" href="/static/docs/guide.html#uploads" target="_blank" rel="noopener">使用说明 ↗</a></div>
     ${!d.channels.length && html`<div class="notice warn">还没有授权 YouTube 频道。可以先上传视频进素材库；发布前请到 <a href="#/channels">频道</a> 页面授权。</div>`}
     <${UploadQueue} onUploaded=${() => ov.reload()} />
+    <${Downloads} data=${d} setData=${(x) => ov.setData(x)} reload=${() => ov.reload()} />
     <${Library} data=${d} reload=${() => ov.reload()} setData=${(x) => ov.setData(x)} />
     <${ShortsCard} data=${d} onSaved=${(r) => ov.setData(r)} />
     <${SettingsCard} data=${d} onSaved=${(r) => ov.setData(r)} />`;
