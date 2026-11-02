@@ -6,6 +6,9 @@ real screenshot).  Supported adapters:
   * openai_edit      POST {base}/images/edits  (multipart, image + prompt)
   * openai_generate  POST {base}/images/generations (no reference; last resort)
   * async_json       submit + poll a task API; result as URL or base64
+  * qwen_comfy       self-hosted Qwen-Image (ComfyUI wrapper): POST {base}/api/v1/images/img2img
+                     (multipart, images repeated), poll {base}/api/v1/jobs/{id}?wait=false,
+                     download {base}/media/...; no API key needed
 Responses may be base64 (b64_json) or a URL that is downloaded with checks.
 
 ``base_url`` may point at your US relay (e.g. https://m.yaml.uk/v1), which
@@ -59,8 +62,15 @@ def _classify(r: httpx.Response) -> AIError:
     return AIError("server", f"HTTP {r.status_code}: {msg}", True, rid)
 
 
+KEYLESS_ADAPTERS = {"qwen_comfy"}
+
+
+def needs_key(cfg: dict) -> bool:
+    return cfg.get("adapter") not in KEYLESS_ADAPTERS
+
+
 def _headers(api_key: str, extra: dict | None) -> dict:
-    h = {"Authorization": f"Bearer {api_key}"}
+    h = {"Authorization": f"Bearer {api_key}"} if api_key else {}
     for k, v in (extra or {}).items():
         if k.lower() not in ("authorization", "host", "content-length"):
             h[str(k)] = str(v)
@@ -211,6 +221,8 @@ def image_edit(cfg: dict, api_key: str, prompt: str, reference_png: Path, extra_
                             else _fetch_image(str(res), timeout)
                         j = pj
                         break
+            elif adapter == "qwen_comfy":
+                img, j, r = _qwen_comfy(c, cfg, base, h, prompt, refs, timeout)
             else:
                 raise AIError("config", f"未知图片适配器 {adapter}")
     except httpx.TimeoutException as e:
@@ -219,6 +231,53 @@ def image_edit(cfg: dict, api_key: str, prompt: str, reference_png: Path, extra_
         raise AIError("server", f"连接失败: {type(e).__name__}", True) from e
     return AIResult(data=img, request_id=r.headers.get("x-request-id"),
                     latency_ms=int((time.monotonic() - t0) * 1000), usage=(j or {}).get("usage") or {})
+
+
+def _qwen_comfy(c: httpx.Client, cfg: dict, base: str, h: dict, prompt: str, refs: list[Path], timeout: float):
+    """Self-hosted Qwen-Image: submit, poll without the server-side wait, download.
+    The picture's size follows the first reference image, scaled by ``resolution``."""
+    import random
+    q = cfg.get("qwen") or {}
+    data = {"prompt": prompt, "negative_prompt": str(q.get("negative_prompt") or ""),
+            "steps": str(int(q.get("steps", 25))), "cfg": str(float(q.get("cfg", 1.0))),
+            "resolution": str(int(q.get("resolution", 1024))),
+            # the server's default seed is a fixed 0: every cover would look the same
+            "seed": str(int(q["seed"]) if q.get("seed") else random.randint(1, 2**31 - 1))}
+    if str(cfg.get("model") or "").endswith(".gguf"):
+        data["model"] = cfg["model"]
+    files = [("images", (p.name, p.read_bytes(), _mime(p))) for p in refs[:10]]
+    r = c.post(base + "/api/v1/images/img2img", headers=h, data=data, files=files)
+    if r.status_code in (502, 503, 504) and not r.content:
+        raise AIError("server", "Qwen 接口连不上：电脑没开机，或电脑上的 API / frpc 没在运行（start_all.ps1）", True)
+    if r.status_code != 200:
+        raise _classify(r)
+    task_id = (r.json() or {}).get("id")
+    if not task_id:
+        raise AIError("parse", "Qwen 接口未返回任务 ID", True)
+    # a home GPU with --lowvram runs the 8B text encoder largely on the CPU: one reference took
+    # ~5 min, screenshot + reference image ~23 min in testing.  Wait at least 45 minutes; a
+    # timeout is not retried, since the job keeps running in ComfyUI and a retry only queues behind it.
+    deadline = time.monotonic() + max(timeout, 2700)
+    while True:
+        if time.monotonic() > deadline:
+            raise AIError("timeout", "Qwen 生图超过 45 分钟仍未完成（电脑上的 ComfyUI 可能卡住或排队太久）", False)
+        time.sleep(float(q.get("poll_interval_s", 4)))
+        pr = c.get(f"{base}/api/v1/jobs/{task_id}", params={"wait": "false"}, headers=h)
+        if pr.status_code != 200:
+            raise _classify(pr)
+        pj = pr.json()
+        st = str(pj.get("status") or "").lower()
+        if st == "running":
+            continue
+        if st == "error":
+            raise AIError("server", "Qwen 生图失败（ComfyUI 执行出错，请看电脑上的 comfy 日志）", True)
+        url = next((o.get("url") for o in pj.get("outputs") or [] if o.get("type", "output") == "output"), None)
+        if not url:
+            raise AIError("parse", f"Qwen 任务结束但没有图片（状态 {st or '未知'}）", True)
+        ir = c.get(base + "/" + url.lstrip("/"), headers=h)
+        if ir.status_code != 200:
+            raise AIError("server", f"下载 Qwen 图片失败 HTTP {ir.status_code}", True)
+        return ir.content, pj, ir
 
 
 def capability_test_text(cfg: dict, api_key: str) -> dict:

@@ -598,3 +598,40 @@ def test_template_edits_reach_waiting_jobs(database):
         tpl.archived = True                                 # deleted template: keep what the job has
         job.template_version_id = v1.id
         assert refresh_template_version(db, job) is None and job.template_version_id == v1.id
+
+
+def test_qwen_comfy_adapter(tmp_path, monkeypatch):
+    """Self-hosted Qwen-Image: multipart images, poll with wait=false, download /media; no key needed."""
+    import httpx
+    from PIL import Image
+    from app.ai import providers as P
+    shot, ref = tmp_path / "shot.png", tmp_path / "ref.png"
+    Image.new("RGB", (64, 36), (1, 2, 3)).save(shot)
+    Image.new("RGB", (32, 32), (9, 9, 9)).save(ref)
+    png = shot.read_bytes()
+    seen = {"polls": 0}
+
+    def handler(request):
+        if request.method == "POST":
+            assert request.url.path == "/api/v1/images/img2img" and "authorization" not in request.headers
+            seen["body"] = request.content
+            return httpx.Response(200, json={"id": "abc", "status_url": "/api/v1/jobs/abc"})
+        if request.url.path == "/api/v1/jobs/abc":
+            assert request.url.params["wait"] == "false"
+            seen["polls"] += 1
+            if seen["polls"] == 1:
+                return httpx.Response(200, json={"id": "abc", "status": "running"})
+            return httpx.Response(200, json={"id": "abc", "status": "success",
+                                             "outputs": [{"filename": "x.png", "type": "output",
+                                                          "url": "/media/x.png?subfolder=&type=output"}]})
+        assert request.url.path == "/media/x.png"
+        return httpx.Response(200, content=png)
+    monkeypatch.setattr(P, "_client", lambda timeout: httpx.Client(transport=httpx.MockTransport(handler)))
+    monkeypatch.setattr(P.time, "sleep", lambda s: None)
+    cfg = {"adapter": "qwen_comfy", "base_url": "https://api.example.com", "model": "", "qwen": {"steps": 9}}
+    assert not P.needs_key(cfg)
+    res = P.image_edit(cfg, "", "我的提示词", shot, [ref])
+    body = seen["body"]
+    assert res.data == png and seen["polls"] == 2
+    assert body.count(b'name="images"') == 2 and "我的提示词".encode() in body and b"\r\n\r\n9\r\n" in body
+    assert b'name="seed"\r\n\r\n0\r\n' not in body           # random seed, never the server's fixed 0

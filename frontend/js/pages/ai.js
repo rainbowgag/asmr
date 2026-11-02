@@ -31,6 +31,22 @@ function KeyInput({ name, isSet }) {
     onInput=${(e) => setV(e.target.value)} autocomplete="off" /><${Btn} disabled=${!v} onClick=${save}>保存密钥<//></div>`;
 }
 
+// Self-hosted Qwen-Image (ComfyUI wrapper): Base URL is the site root, e.g. https://api.yuan-mo.com
+function QwenFields({ c, set }) {
+  const q = { steps: 25, cfg: 1.0, resolution: 1024, seed: 0, negative_prompt: '', ...(c.qwen || {}) };
+  const setQ = (k, v) => set('qwen', { ...q, [k]: v });
+  return html`<div class="notice info small" style="margin-bottom:8px">Qwen-Image：Base URL 填网站根地址（例如 https://api.yuan-mo.com，不要加 /v1），
+      模型填 .gguf 文件名或留默认；不需要 API 密钥。生图在你自己的电脑上跑，电脑关机或 frpc 没运行时会自动改用本地截图封面。
+      输出图的比例跟随视频截图（图1），最后统一裁成封面尺寸。8 GB 显卡实测：只有视频截图时每张约 5 分钟，再加封面参考图约 23 分钟（系统最多等 45 分钟）；“单次估算费用”可以填 0。</div>
+    <div class="fields-3">
+      <${Field} label="步数 steps" hint="默认 25，越大越慢"><input type="number" min="1" max="100" value=${q.steps} onInput=${(e) => setQ('steps', +e.target.value)} /><//>
+      <${Field} label="分辨率 resolution" hint="默认 1024；8 GB 显存不建议超过 1328"><input type="number" min="256" max="2048" step="16" value=${q.resolution} onInput=${(e) => setQ('resolution', +e.target.value)} /><//>
+      <${Field} label="CFG"><input type="number" step="0.1" min="0" max="20" value=${q.cfg} onInput=${(e) => setQ('cfg', +e.target.value)} /><//>
+      <${Field} label="种子 seed" hint="0 = 每次随机"><input type="number" min="0" value=${q.seed} onInput=${(e) => setQ('seed', +e.target.value)} /><//>
+    </div>
+    <${Field} label="反向提示词（可选）"><input value=${q.negative_prompt} onInput=${(e) => setQ('negative_prompt', e.target.value)} /><//>`;
+}
+
 // Try the cover prompt in the box on a real recording screenshot before saving it for good
 function CoverPreview({ prompt, onSave }) {
   const sources = useApi('/sources');
@@ -57,7 +73,7 @@ function CoverPreview({ prompt, onSave }) {
         <option value="">截图来源：最新的视频</option>
         ${(sources.data?.items || []).map((s) => html`<option value=${s.id}>${s.display_name || s.room_id}</option>`)}
         <option value="library">本地素材库</option></select>
-      <${Btn} kind="primary" disabled=${busy || !prompt} onClick=${go}>${busy ? '正在生成…（约 20–90 秒）' : '保存并预览封面'}<//>
+      <${Btn} kind="primary" disabled=${busy || !prompt} onClick=${go}>${busy ? '正在生成…（官方接口约 20–90 秒，自建 Qwen 约 5–25 分钟，请停留在本页）' : '保存并预览封面'}<//>
     </div>
     ${res && !res.ok && html`<div class="notice err" style="margin-top:10px">${res.error}</div>`}
     ${res && res.ok && html`<div style="margin-top:10px">
@@ -83,10 +99,12 @@ function ProviderCard({ kind, cfg, setCfg, secrets, onSave }) {
     </div>
     ${isImg && html`<div class="fields-3">
       <${Field} label="接口类型" hint="必须支持用截图作为参考图"><select value=${c.adapter} onChange=${(e) => set('adapter', e.target.value)}>
-        <option value="openai_edit">OpenAI 图片编辑（参考图）</option><option value="async_json">异步任务接口</option><option value="openai_generate">纯文生图（不推荐）</option></select><//>
-      <${Field} label="尺寸"><input value=${c.size} onInput=${(e) => set('size', e.target.value)} /><//>
-      <${Field} label="质量"><input value=${c.quality} onInput=${(e) => set('quality', e.target.value)} /><//>
+        <option value="openai_edit">OpenAI 图片编辑（参考图）</option><option value="async_json">异步任务接口</option>
+        <option value="qwen_comfy">Qwen-Image（自建 ComfyUI 接口）</option><option value="openai_generate">纯文生图（不推荐）</option></select><//>
+      ${c.adapter !== 'qwen_comfy' && html`<${Field} label="尺寸"><input value=${c.size} onInput=${(e) => set('size', e.target.value)} /><//>
+      <${Field} label="质量"><input value=${c.quality} onInput=${(e) => set('quality', e.target.value)} /><//>`}
     </div>`}
+    ${isImg && c.adapter === 'qwen_comfy' && html`<${QwenFields} c=${c} set=${set} />`}
     <${Field} label="API 密钥" hint="加密保存，不会出现在页面、日志或邮件中"><${KeyInput} name=${isImg ? 'ai_image_key' : 'ai_text_key'} isSet=${secrets[isImg ? 'ai_image_key' : 'ai_text_key']} /><//>
     <div class="fields-3">
       <${Field} label="每日预算（美元）"><input type="number" step="0.1" value=${c.daily_budget_usd} onInput=${(e) => set('daily_budget_usd', +e.target.value)} /><//>
@@ -152,7 +170,8 @@ function SwitchApi({ text, img, onDone }) {
         placeholder="sk-..." onInput=${(e) => setF({ ...f, api_key: e.target.value })} /><//>
       ${kind === 'image' && html`
         <${Field} label="参考图" hint="封面要参考视频截图；服务商不支持图片编辑时选“只用文字生成”"><select value=${f.adapter} onChange=${(e) => setF({ ...f, adapter: e.target.value })}>
-          <option value="openai_edit">支持参考图（推荐）</option><option value="openai_generate">只用文字生成</option></select><//>
+          <option value="openai_edit">支持参考图（推荐）</option><option value="qwen_comfy">Qwen-Image（自建 ComfyUI 接口，无需密钥）</option>
+          <option value="openai_generate">只用文字生成</option></select><//>
         <${Field} label="尺寸"><input value=${f.size} onInput=${(e) => setF({ ...f, size: e.target.value })} /><//>`}
     </div>
     <${Btn} kind="primary" disabled=${busy || !f.base_url || !f.model} onClick=${go}>${busy ? '正在测试…' : '测试并切换'}<//>

@@ -674,7 +674,7 @@ def _gen_thumbnail(job: Job, title_info: dict, layout_crop: dict | None, spec: d
     with session_scope() as db:
         tcfg = settings_store.get(db, "thumbnail")
         icfg = settings_store.get(db, "ai_image")
-        key = settings_store.get_secret(db, "ai_image_key")
+        key = settings_store.get_secret(db, "ai_image_key") or ""
         budget_ok = _ai_budget_ok(db, "image", icfg)
         ra = db.get(Asset, icfg.get("reference_asset_id")) if icfg.get("reference_asset_id") else None
         db_ref_path = Path(ra.path) if ra is not None and ra.deleted_at is None and Path(ra.path).exists() else None
@@ -699,7 +699,7 @@ def _gen_thumbnail(job: Job, title_info: dict, layout_crop: dict | None, spec: d
     W, H, max_b = int(tcfg["width"]), int(tcfg["height"]), int(tcfg["max_bytes"])
     method, err_msg = "fallback", ""
     base_img = None
-    if icfg.get("enabled") and key and budget_ok:
+    if icfg.get("enabled") and (key or not P.needs_key(icfg)) and budget_ok:
         prompt = (tspec.get("prompt") or icfg["prompt"]).format(
             content_tags=tags, duration_minutes=round(int(job.output["qc"]["duration_us"]) / US / 60),
             title_ja=title_info["title"])

@@ -76,7 +76,7 @@ def _validate(key: str, v: dict) -> None:
         rng("daily_budget_usd", 0, 1000)
         rng("daily_max_calls", 0, 10000)
         rng("timeout_s", 5, 900)
-        if key == "ai_image" and v.get("adapter") not in (None, "openai_edit", "openai_generate", "async_json"):
+        if key == "ai_image" and v.get("adapter") not in (None, "openai_edit", "openai_generate", "async_json", "qwen_comfy"):
             raise APIError(422, "invalid", "图片适配器无效")
         if "prompt" in v:
             allowed = {"content_tags", "duration_minutes", "title_ja", "source_description", "target_min",
@@ -179,8 +179,9 @@ def ai_test(body: AITestIn, db: Session = Depends(get_db), u: User = Depends(cur
     key_name = "ai_text_key" if body.kind == "text" else "ai_image_key"
     key = settings_store.get_secret(db, key_name)
     cfg = settings_store.get(db, "ai_text" if body.kind == "text" else "ai_image")
-    if not key:
+    if not key and (body.kind == "text" or P.needs_key(cfg)):
         raise APIError(422, "no_key", "请先保存 API 密钥")
+    key = key or ""
     try:
         if body.kind == "text":
             res = P.capability_test_text(cfg, key)
@@ -220,10 +221,10 @@ def cover_preview(body: CoverPreviewIn, db: Session = Depends(get_db), u: User =
     from ..ai.thumbnail import compose_final
     from ..media.frames import extract_frame
     from ..models import Asset, LiveSource, MediaFile
-    key = settings_store.get_secret(db, "ai_image_key")
-    if not key:
-        raise APIError(422, "no_key", "请先保存图片接口的 API 密钥")
+    key = settings_store.get_secret(db, "ai_image_key") or ""
     cfg = settings_store.get(db, "ai_image")
+    if not key and P.needs_key(cfg):
+        raise APIError(422, "no_key", "请先保存图片接口的 API 密钥")
     q = select(MediaFile).where(MediaFile.status == "ok")
     if body.upload_id:
         q = q.where(MediaFile.session_id == body.upload_id)
@@ -274,7 +275,7 @@ class SwitchIn(BaseModel):
     base_url: str = Field(min_length=8, max_length=300)
     model: str = Field(min_length=1, max_length=100)
     api_key: str | None = Field(None, max_length=500)    # empty: keep the current key
-    adapter: str = Field("openai_edit", pattern="^(openai_edit|openai_generate)$")   # image only
+    adapter: str = Field("openai_edit", pattern="^(openai_edit|openai_generate|qwen_comfy)$")   # image only
     size: str = Field("1536x1024", pattern=r"^\d{3,4}x\d{3,4}$")                    # image only
 
 
@@ -293,8 +294,8 @@ def ai_switch(kind: str, body: SwitchIn, db: Session = Depends(get_db), u: User 
         check_public_url(base, allowed_schemes=("https",), resolve=False)
     except UnsafeURL as e:
         raise APIError(422, "invalid", f"接口地址必须是 https:// 开头的公网地址（{e}）")
-    key = (body.api_key or "").strip() or settings_store.get_secret(db, secret)
-    if not key:
+    key = (body.api_key or "").strip() or settings_store.get_secret(db, secret) or ""
+    if not key and (kind == "text" or P.needs_key({"adapter": body.adapter})):
         raise APIError(422, "no_key", "请填写 API 密钥（中转链接已保存密钥时可随便填，例如 relay）")
     cfg = {**settings_store.get(db, setting), "base_url": base, "model": body.model.strip(), "enabled": True}
     if kind == "image":

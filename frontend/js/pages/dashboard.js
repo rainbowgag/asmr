@@ -20,7 +20,7 @@ function Checklist({ dash }) {
     ['上传背景和贴纸', 'PNG 透明贴纸会保留透明度', info.assets.length > 0, 'templates'],
     ['保存模板', '在模板编辑器里摆放视频和贴纸后保存', info.tpl.some((t) => (t.current_version || 0) >= 2), 'templates'],
     ['绑定频道', 'Google OAuth 授权并确认频道', info.ch.some((c) => c.authorized && c.confirmed), 'channels'],
-    ['配置 AI', '文字与图片接口密钥（可指向美国中转）', s.secrets.ai_text_key && s.secrets.ai_image_key, 'ai'],
+    ['配置 AI', '文字与图片接口密钥（可指向美国中转）', s.secrets.ai_text_key && (s.secrets.ai_image_key || s.settings.ai_image.adapter === 'qwen_comfy'), 'ai'],
     ['邮件通知', 'SMTP 设置并发送测试邮件', s.settings.mail.enabled && s.settings.mail.recipients.length > 0, 'system/mail'],
     ['端到端试跑', '至少一个任务完成（私享上传即可）', info.jobs.total > 0, 'jobs'],
     ['开启自动运行', '之后无需逐条确认', s.settings.auto_run, null],

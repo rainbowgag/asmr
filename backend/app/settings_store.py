@@ -127,7 +127,9 @@ DEFAULTS: dict[str, Any] = {
         "cost_per_call_usd": 0.07,
         "prompt": DEFAULT_COVER_PROMPT,
         "prompt_version": "cover-v1",
-        "reference_asset_id": None,        # optional reference image, sent with the video screenshot
+        "reference_asset_id": None,
+        # qwen_comfy adapter (self-hosted Qwen-Image): seed 0 = a random seed per cover
+        "qwen": {"steps": 25, "cfg": 1.0, "resolution": 1024, "seed": 0, "negative_prompt": ""},        # optional reference image, sent with the video screenshot
         "extra_headers": {},
         "async": {   # used by adapter=async_json
             "submit_path": "/images/tasks", "poll_path": "/images/tasks/{id}",
