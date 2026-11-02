@@ -258,11 +258,9 @@ def cover_preview(body: CoverPreviewIn, db: Session = Depends(get_db), u: User =
     base = Image.open(io.BytesIO(res.data)).convert("RGB")
     base.save(raw)
     tcfg = settings_store.get(db, "thumbnail")
-    mode = tcfg.get("text_mode", "fixed") if tcfg.get("overlay_text", True) else "none"
-    text = str(tcfg.get("fixed_text") or "ASMR")[:30] if mode == "fixed" else ("（AI 封面文字）" if mode == "ai" else "")
     final = prev / f"cover_final_{tag}.jpg"
-    compose_final(base, text, {}, tcfg.get("font_path"), int(tcfg["width"]), int(tcfg["height"]), final,
-                  int(tcfg["max_bytes"]), add_text=bool(text))
+    compose_final(base, "", {}, None, int(tcfg["width"]), int(tcfg["height"]), final, int(tcfg["max_bytes"]),
+                  add_text=False)
     db.add(AIRequest(kind="image", provider=cfg.get("adapter", ""), model=cfg.get("model", ""),
                      prompt_version="preview", status="ok", cost_usd=float(cfg.get("cost_per_call_usd", 0)),
                      request_id=res.request_id, latency_ms=res.latency_ms, result_path=str(raw)))

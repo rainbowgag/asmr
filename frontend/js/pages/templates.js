@@ -426,15 +426,8 @@ export function TemplateEditor({ id, query = {} }) {
             onChange=${(e) => update((n) => { n.audio_policy.boundary_fade_ms = Math.max(0, Math.min(30, +e.target.value)); })} /><//>
           <${Field} label="封面截图来源"><select value=${spec.thumbnail.frame_source} onChange=${(e) => update((n) => { n.thumbnail.frame_source = e.target.value; })}>
             <option value="video_crop">裁剪后的视频主体</option><option value="composite">最终合成画面</option></select><//>
-          <${Field} label="封面提示词（留空则用 AI 设置里的统一提示词）" hint="可用变量：{content_tags} {duration_minutes} {title_ja}">
+          <${Field} label="封面提示词（留空则用 AI 设置里的统一提示词）" hint="封面的画面和文字都由提示词决定。可用变量：{content_tags} {duration_minutes} {title_ja}">
             <textarea value=${spec.thumbnail.prompt} onInput=${(e) => update((n) => { n.thumbnail.prompt = e.target.value; })} /><//>
-          <div class="fields-2">
-            <${Field} label="封面文字字号"><input type="number" value=${spec.thumbnail.text_style.font_size} onChange=${(e) => update((n) => { n.thumbnail.text_style.font_size = +e.target.value; })} /><//>
-            <${Field} label="文字位置"><select value=${spec.thumbnail.text_style.position} onChange=${(e) => update((n) => { n.thumbnail.text_style.position = e.target.value; })}>
-              <option value="left">左侧</option><option value="right">右侧</option></select><//>
-            <${Field} label="文字颜色"><input type="color" value=${spec.thumbnail.text_style.color} onInput=${(e) => update((n) => { n.thumbnail.text_style.color = e.target.value; })} /><//>
-            <${Field} label="描边颜色"><input type="color" value=${spec.thumbnail.text_style.stroke} onInput=${(e) => update((n) => { n.thumbnail.text_style.stroke = e.target.value; })} /><//>
-          </div>
         </details>
         <hr/>
         <details><summary class="small" style="cursor:pointer;font-weight:600">历史版本</summary>

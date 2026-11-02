@@ -575,3 +575,26 @@ def test_cover_preview(up_world, client, tmp_path, monkeypatch):
         assert client.get(out[k]).status_code == 200
     bad = client.post("/api/v1/ai/cover-preview", json={"prompt": "坏变量 {nope}", "library": True})
     assert bad.status_code == 422
+
+
+def test_template_edits_reach_waiting_jobs(database):
+    """A job pins the template version at creation; edits made while it waits for material still apply."""
+    from types import SimpleNamespace
+    from app.db import session_scope
+    from app.jobs.handlers import refresh_template_version
+    from app.models import Template, TemplateVersion
+    with session_scope() as db:
+        tpl = Template(name="刷新测试")
+        db.add(tpl); db.flush()
+        v1 = TemplateVersion(template_id=tpl.id, version=1, spec={"v": 1})
+        db.add(v1); db.flush()
+        tpl.current_version_id = v1.id
+        job = SimpleNamespace(template_version_id=v1.id)
+        assert refresh_template_version(db, job) is None and job.template_version_id == v1.id
+        v2 = TemplateVersion(template_id=tpl.id, version=2, spec={"v": 2})
+        db.add(v2); db.flush()
+        tpl.current_version_id = v2.id                      # the user edited the template
+        assert "最新版本" in refresh_template_version(db, job) and job.template_version_id == v2.id
+        tpl.archived = True                                 # deleted template: keep what the job has
+        job.template_version_id = v1.id
+        assert refresh_template_version(db, job) is None and job.template_version_id == v1.id

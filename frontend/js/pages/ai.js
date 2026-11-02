@@ -62,7 +62,7 @@ function CoverPreview({ prompt, onSave }) {
     ${res && !res.ok && html`<div class="notice err" style="margin-top:10px">${res.error}</div>`}
     ${res && res.ok && html`<div style="margin-top:10px">
       <div class="row" style="gap:12px;flex-wrap:wrap;align-items:flex-start">
-        ${img(res.screenshot, '图1：视频截图')}${img(res.ai_image, 'AI 生成的画面' + (res.used_reference ? '（用了参考图）' : ''))}${img(res.cover, '最终封面（含封面文字）')}</div>
+        ${img(res.screenshot, '图1：视频截图')}${img(res.ai_image, 'AI 生成的画面' + (res.used_reference ? '（用了参考图）' : ''))}${img(res.cover, '最终封面')}</div>
       <div class="muted small" style="margin-top:6px">耗时 ${(res.latency_ms / 1000).toFixed(1)} 秒 · 实际发给 AI 的提示词：${res.prompt_sent}</div></div>`}
   </div>`;
 }
@@ -94,7 +94,7 @@ function ProviderCard({ kind, cfg, setCfg, secrets, onSave }) {
       <${Field} label="单次估算费用（美元）" hint="用于预算控制"><input type="number" step="0.001" value=${c.cost_per_call_usd} onInput=${(e) => set('cost_per_call_usd', +e.target.value)} /><//>
     </div>
     ${isImg && html`<${RefImage} cfg=${c} setCfg=${setCfg} onSave=${onSave} />`}
-    <${Field} label=${isImg ? '封面提示词' : '标题提示词'} hint=${isImg ? '封面画面完全由这里的提示词决定，系统不会再附加任何内部提示词（封面上叠加的文字由“封面”设置控制）。可用变量：{content_tags} {duration_minutes} {title_ja}；模板里可单独覆盖' : '可用变量：{content_tags} {duration_minutes} {source_description} {target_min} {target_max} {hard_limit} {no_talking_note}'}>
+    <${Field} label=${isImg ? '封面提示词' : '标题提示词'} hint=${isImg ? '封面画面和封面上的文字完全由这里的提示词决定（想要什么文字、写在哪、什么风格都写进提示词；不要文字就写“不要任何文字”），系统不附加任何内部提示词，也不再另外叠加文字。可用变量：{content_tags} {duration_minutes} {title_ja}；模板里可单独覆盖' : '可用变量：{content_tags} {duration_minutes} {source_description} {target_min} {target_max} {hard_limit} {no_talking_note}'}>
       <textarea style="min-height:140px" value=${c.prompt} onInput=${(e) => set('prompt', e.target.value)} /><//>
     ${isImg && html`<${CoverPreview} prompt=${c.prompt} onSave=${onSave} />`}
     <div class="fields-2">
@@ -160,20 +160,6 @@ function SwitchApi({ text, img, onDone }) {
   </div>`;
 }
 
-function CoverText({ thumb = {}, onSaved }) {
-  const [v, setV] = useState({ text_mode: thumb.overlay_text === false ? 'none' : (thumb.text_mode || 'fixed'), fixed_text: thumb.fixed_text || 'ASMR' });
-  const save = async () => { try { await put('/settings/thumbnail', { ...v, overlay_text: v.text_mode !== 'none' }); toast('已保存，新封面生效', 'ok'); onSaved(); } catch (e) { toastErr(e); } };
-  return html`<div class="card"><h2>封面文字</h2>
-    <div class="row" style="gap:16px;align-items:flex-end;flex-wrap:wrap">
-      <${Field} label="封面上的文字"><select value=${v.text_mode} onChange=${(e) => setV({ ...v, text_mode: e.target.value })}>
-        <option value="fixed">固定文字</option><option value="ai">AI 每次生成的短文字</option><option value="none">不加文字</option></select><//>
-      ${v.text_mode === 'fixed' && html`<${Field} label="固定文字"><input style="width:160px" maxlength="30" value=${v.fixed_text} onInput=${(e) => setV({ ...v, fixed_text: e.target.value })} /><//>`}
-      <${Btn} kind="primary" onClick=${save}>保存<//>
-    </div>
-    <div class="muted small">封面文字由程序统一加在图上（位置、字号、颜色在模板编辑器的“音频与封面”里调）。生图时会要求 AI 不在图里画任何文字，提示词里不用再写文字要求。</div>
-  </div>`;
-}
-
 export function AISettings() {
   const st = useApi('/settings');
   const reqs = useApi('/ai/requests');
@@ -190,7 +176,6 @@ export function AISettings() {
     <div class="grid g2">
       <${ProviderCard} kind="text" cfg=${text} setCfg=${setText} secrets=${secrets} onSave=${() => put('/settings/ai_text', text)} />
       <${ProviderCard} kind="image" cfg=${img} setCfg=${setImg} secrets=${secrets} onSave=${(next) => put('/settings/ai_image', next && next.base_url !== undefined ? next : img)} />
-      <${CoverText} thumb=${st.data.settings.thumbnail || {}} onSaved=${() => st.reload()} />
     </div>
     <div class="card"><h2>标题规则</h2>
       <div class="fields-3">

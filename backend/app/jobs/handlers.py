@@ -31,7 +31,7 @@ from ..media.render import (EncodeParams, Part, concat_parts, mix_bgm, part_done
 from ..media.vad import VadConfig
 from ..core.template_schema import TemplateSpec
 from ..models import (AIRequest, Asset, Channel, Exclusion, Job, JobStep, LiveSource, MediaFile, Publication,
-                      RangeReservation, RecordingSession, TemplateVersion, TitleRecord)
+                      RangeReservation, RecordingSession, Template, TemplateVersion, TitleRecord)
 from ..notify import alerts
 from ..security import decrypt, encrypt
 from . import material
@@ -262,7 +262,8 @@ def handle_planned(job_id: int, hb) -> S.Outcome:
         job = db.get(Job, job_id)
         wd = Path(job.work_dir or work_dir(job.id))
         _write_json_atomic(wd / "parts.json", [p.to_json() for p in parts])
-        return S.Outcome.advance(S.RENDERING, f"{len(parts)} 个合成片段",
+        tpl_note = refresh_template_version(db, job)
+        return S.Outcome.advance(S.RENDERING, f"{len(parts)} 个合成片段" + (f"；{tpl_note}" if tpl_note else ""),
                                  parts_count=len(parts),
                                  expected_us=sum(p.duration_us for p in parts))
 
@@ -282,6 +283,19 @@ def passthrough_spec(src_w: int, src_h: int, max_side: int = 3840) -> dict:
                   "x": 0, "y": 0, "width": w, "height": h, "keep_aspect": True},
         "stickers": [],
     }).model_dump()
+
+
+def refresh_template_version(db, job: Job) -> str | None:
+    """A job pins a template version when it is created, but it may wait hours for material;
+    edits the user made meanwhile must still apply.  Called just before rendering starts."""
+    if not job.template_version_id:
+        return None
+    tv = db.get(TemplateVersion, job.template_version_id)
+    tpl = db.get(Template, tv.template_id) if tv is not None else None
+    if tpl is None or tpl.archived or not tpl.current_version_id or tpl.current_version_id == job.template_version_id:
+        return None
+    old, job.template_version_id = job.template_version_id, tpl.current_version_id
+    return f"模板已更新：使用“{tpl.name}”最新版本（版本 #{old} → #{tpl.current_version_id}）"
 
 
 def job_spec(db, job: Job) -> dict:
@@ -683,14 +697,6 @@ def _gen_thumbnail(job: Job, title_info: dict, layout_crop: dict | None, spec: d
     if best is None:
         raise S.Retryable("no_frame", "无法截取可用画面")
     W, H, max_b = int(tcfg["width"]), int(tcfg["height"]), int(tcfg["max_bytes"])
-    style = tspec.get("text_style") or {}
-    mode = tcfg.get("text_mode", "fixed") if tcfg.get("overlay_text", True) else "none"
-    if mode == "fixed":
-        text = str(tcfg.get("fixed_text") or "ASMR")[:30]
-    elif mode == "ai":
-        text = title_info.get("cover_text") or ""
-    else:
-        text = ""
     method, err_msg = "fallback", ""
     base_img = None
     if icfg.get("enabled") and key and budget_ok:
@@ -724,8 +730,8 @@ def _gen_thumbnail(job: Job, title_info: dict, layout_crop: dict | None, spec: d
                     break
     if base_img is None:
         base_img = fallback_cover(Path(best.path), bg_path, W, H)
-    info = compose_final(base_img, text, style, tcfg.get("font_path"), W, H, out, max_b,
-                         add_text=bool(text))
+    # no text is laid over the picture: any text on the cover comes from the user's prompt
+    info = compose_final(base_img, "", {}, None, W, H, out, max_b, add_text=False)
     meta = {**info, "method": method, "ai_error": err_msg, "sha256": sha256_file(out),
             "frame": {"path": best.path, "media_id": best.media_id, "file_time_us": best.file_time_us,
                       "session_id": best.session_id, "session_time_us": best.session_time_us,
