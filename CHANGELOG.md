@@ -2,7 +2,7 @@
 
 ## v2.10.0
 
-- AI 设置新增图片接口类型“火山方舟 Seedream（豆包生图）”：选中后自动填好 Base URL（https://ark.cn-beijing.volces.com/api/v3）、模型（doubao-seedream-4-0-250828，可改成控制台里开通的其他 Seedream 模型或推理接入点 ep-…）和 16:9 尺寸 2560x1440。视频截图（图1）和封面参考图（图2）一起发送，按封面提示词生成，默认不加水印。“更换 AI 接口”里也可以选。
+- AI 设置新增图片接口类型“火山方舟 Seedream（豆包生图）”：选中后自动填好 Base URL（https://ark.cn-beijing.volces.com/api/v3）、模型（doubao-seedream-5-0-flash-260915，每张约 15 秒；也可改成 doubao-seedream-5-0-pro-260628（约 1 分钟）、doubao-seedream-4-0-20260415 或推理接入点 ep-…）和 16:9 尺寸 2560x1440。视频截图（图1）和封面参考图（图2）一起发送，按封面提示词生成，默认不加水印。“更换 AI 接口”里也可以选。
 - API 密钥要填火山方舟控制台“API Key 管理”里点“查看”得到的密钥；列表里的 apikey-2026… 只是名字。
 
 ## v2.9.1

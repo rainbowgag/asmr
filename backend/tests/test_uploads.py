@@ -697,6 +697,6 @@ def test_ark_seedream_adapter(tmp_path, monkeypatch):
     b = seen["body"]
     assert res.data == png and res.usage == {"generated_images": 1}
     assert b["model"] == "doubao-seedream-4-0-250828" and b["prompt"] == "我的提示词" and b["size"] == "2560x1440"
-    assert b["watermark"] is False and b["sequential_image_generation"] == "disabled"
+    assert b["watermark"] is False and "sequential_image_generation" not in b
     assert [u.split(",")[0] for u in b["image"]] == ["data:image/png;base64", "data:image/jpeg;base64"]
     assert base64.b64decode(b["image"][0].split(",", 1)[1]) == png

@@ -226,8 +226,8 @@ def image_edit(cfg: dict, api_key: str, prompt: str, reference_png: Path, extra_
             elif adapter == "ark_seedream":
                 body = {"model": cfg["model"], "prompt": prompt, "size": cfg.get("size") or "2560x1440",
                         "image": [f"data:{_mime(p)};base64,{base64.b64encode(p.read_bytes()).decode()}" for p in refs],
-                        "sequential_image_generation": "disabled", "response_format": "url",
-                        "watermark": bool(cfg.get("watermark", False)), "stream": False}
+                        # no sequential_image_generation / stream: Seedream 5.0 rejects them, one image is the default
+                        "response_format": "url", "watermark": bool(cfg.get("watermark", False))}
                 r = c.post(base + "/images/generations", headers=h, json=body)
                 if r.status_code != 200:
                     raise _classify(r)

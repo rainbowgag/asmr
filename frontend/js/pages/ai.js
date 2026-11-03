@@ -49,7 +49,7 @@ function QwenFields({ c, set }) {
 
 // 火山方舟 Seedream: picking it fills in the Ark address, a Seedream model and a 16:9 size
 const ARK_BASE = 'https://ark.cn-beijing.volces.com/api/v3';
-const ARK_MODEL = 'doubao-seedream-4-0-250828';
+const ARK_MODEL = 'doubao-seedream-5-0-flash-260915';
 const arkDefaults = (c) => ({ base_url: ARK_BASE, size: '2560x1440',
   model: /^(doubao-seedream|ep-)/.test(c.model || '') ? c.model : ARK_MODEL });
 
