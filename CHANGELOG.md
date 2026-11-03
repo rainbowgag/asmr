@@ -1,5 +1,10 @@
 # 更新记录
 
+## v2.10.1
+
+- 文字接口（标题）也可以用火山方舟（豆包）：“更换 AI 接口”的接口来源新增“火山方舟（豆包，文字和生图都可以）”，选中后自动填好地址 https://ark.cn-beijing.volces.com/api/v3 和模型（文字默认 doubao-seed-2-0-mini-260428，约 5 秒；想要更好的标题可改 doubao-seed-2-1-pro-260915，约 8 秒；生图默认 doubao-seedream-5-0-flash-260915），只需粘贴 ark-… 密钥。
+- 已用真实密钥测试：豆包文字模型按现有标题提示词正常返回日文标题，不需要改提示词。
+
 ## v2.10.0
 
 - AI 设置新增图片接口类型“火山方舟 Seedream（豆包生图）”：选中后自动填好 Base URL（https://ark.cn-beijing.volces.com/api/v3）、模型（doubao-seedream-5-0-flash-260915，每张约 15 秒；也可改成 doubao-seedream-5-0-pro-260628（约 1 分钟）、doubao-seedream-4-0-20260415 或推理接入点 ep-…）和 16:9 尺寸 2560x1440。视频截图（图1）和封面参考图（图2）一起发送，按封面提示词生成，默认不加水印。“更换 AI 接口”里也可以选。

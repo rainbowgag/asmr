@@ -50,6 +50,7 @@ function QwenFields({ c, set }) {
 // 火山方舟 Seedream: picking it fills in the Ark address, a Seedream model and a 16:9 size
 const ARK_BASE = 'https://ark.cn-beijing.volces.com/api/v3';
 const ARK_MODEL = 'doubao-seedream-5-0-flash-260915';
+const ARK_TEXT_MODEL = 'doubao-seed-2-0-mini-260428';     // titles: fast; doubao-seed-2-1-pro-… writes better, a bit slower
 const arkDefaults = (c) => ({ base_url: ARK_BASE, size: '2560x1440',
   model: /^(doubao-seedream|ep-)/.test(c.model || '') ? c.model : ARK_MODEL });
 
@@ -106,7 +107,7 @@ function ProviderCard({ kind, cfg, setCfg, secrets, onSave }) {
   };
   return html`<div class="card"><h2>${isImg ? '图片接口（封面）' : '文字接口（标题）'}<span class="spacer"></span><${Switch} checked=${c.enabled} onChange=${(v) => set('enabled', v)} label="启用" /></h2>
     <div class="fields-2">
-      <${Field} label="Base URL" hint="可填中转面板生成的链接，或官方 / 第三方 API 地址"><input value=${c.base_url} onInput=${(e) => set('base_url', e.target.value)} /><//>
+      <${Field} label="Base URL" hint=${'可填中转面板生成的链接，或官方 / 第三方 API 地址' + (isImg ? '' : `；火山方舟（豆包）填 ${ARK_BASE}，模型如 ${ARK_TEXT_MODEL}`)}><input value=${c.base_url} onInput=${(e) => set('base_url', e.target.value)} /><//>
       <${Field} label="模型"><input value=${c.model} onInput=${(e) => set('model', e.target.value)} placeholder=${isImg ? 'gpt-image-2' : 'gpt-4o-mini'} /><//>
     </div>
     ${isImg && html`<div class="fields-3">
@@ -144,6 +145,9 @@ const PRESETS = [
     hint: '在美国中转面板 https://m.yaml.uk:18443/panel/ 生成后复制过来，形如 https://m.yaml.uk:18443/r/xxxx' },
   { id: 'direct', label: '普通 API（官方或第三方，填地址和密钥）', base_url: '', keyHint: '填服务商给的 API 密钥（sk-...）',
     hint: '填服务商给的接口地址，一般以 /v1 结尾，例如 https://api.xxx.com/v1。注意：香港服务器不能直连 OpenAI 官方' },
+  { id: 'ark', label: '火山方舟（豆包，文字和生图都可以）', base_url: ARK_BASE,
+    keyHint: '填火山方舟控制台“API Key 管理”里点“查看”复制的密钥（ark-…）',
+    hint: `会自动填好地址和模型。文字推荐 ${ARK_TEXT_MODEL}（约 5 秒）或 doubao-seed-2-1-pro-260915（更好，约 8 秒）；生图推荐 ${ARK_MODEL}。模型需先在控制台“开通管理”里开通` },
   { id: 'openai', label: 'OpenAI 官方（经美国中转，旧地址）', base_url: 'https://m.yaml.uk:18443/v1', keyHint: '填 OpenAI 自己的密钥（sk-...）',
     hint: '直通 OpenAI 官方，只认香港服务器的 IP' },
 ];
@@ -157,7 +161,12 @@ function SwitchApi({ text, img, onDone }) {
   const [busy, setBusy] = useState(false);
   const [res, setRes] = useState(null);
   const switchKind = (k) => { setKind(k); setF(blank(k)); setRes(null); };
-  const pick = (id) => { const p = PRESETS.find((x) => x.id === id); setF({ ...f, preset: id, base_url: p.base_url }); };
+  const pick = (id) => {
+    const p = PRESETS.find((x) => x.id === id);
+    if (id !== 'ark') { setF({ ...f, preset: id, base_url: p.base_url }); return; }
+    setF(kind === 'image' ? { ...f, preset: 'ark', adapter: 'ark_seedream', ...arkDefaults(f) }
+      : { ...f, preset: 'ark', base_url: ARK_BASE, model: /^(doubao-seed-|ep-)/.test(f.model) ? f.model : ARK_TEXT_MODEL });
+  };
   const go = async () => {
     setBusy(true); setRes(null);
     try {
@@ -182,10 +191,10 @@ function SwitchApi({ text, img, onDone }) {
         placeholder=${f.preset === 'relay' ? 'https://m.yaml.uk:18443/r/xxxx' : 'https://api.xxx.com/v1'} onInput=${(e) => setF({ ...f, base_url: e.target.value })} /><//>
       <${Field} label="模型名"><input value=${f.model} onInput=${(e) => setF({ ...f, model: e.target.value })} /><//>
       <${Field} label="API 密钥" hint=${p.keyHint + '；留空则沿用当前密钥'}><input type="password" autocomplete="new-password" value=${f.api_key}
-        placeholder="sk-..." onInput=${(e) => setF({ ...f, api_key: e.target.value })} /><//>
+        placeholder=${f.preset === 'ark' ? 'ark-...' : 'sk-...'} onInput=${(e) => setF({ ...f, api_key: e.target.value })} /><//>
       ${kind === 'image' && html`
         <${Field} label="参考图" hint="封面要参考视频截图；服务商不支持图片编辑时选“只用文字生成”"><select value=${f.adapter} onChange=${(e) => setF(e.target.value === 'ark_seedream'
-          ? { ...f, adapter: 'ark_seedream', preset: 'direct', ...arkDefaults(f) } : { ...f, adapter: e.target.value })}>
+          ? { ...f, adapter: 'ark_seedream', preset: 'ark', ...arkDefaults(f) } : { ...f, adapter: e.target.value })}>
           <option value="openai_edit">支持参考图（推荐）</option><option value="ark_seedream">火山方舟 Seedream（豆包生图）</option><option value="qwen_comfy">Qwen-Image（自建 ComfyUI 接口，无需密钥）</option>
           <option value="openai_generate">只用文字生成</option></select><//>
         <${Field} label="尺寸"><input value=${f.size} onInput=${(e) => setF({ ...f, size: e.target.value })} /><//>`}
