@@ -76,7 +76,8 @@ def _validate(key: str, v: dict) -> None:
         rng("daily_budget_usd", 0, 1000)
         rng("daily_max_calls", 0, 10000)
         rng("timeout_s", 5, 900)
-        if key == "ai_image" and v.get("adapter") not in (None, "openai_edit", "openai_generate", "async_json", "qwen_comfy"):
+        if key == "ai_image" and v.get("adapter") not in (None, "openai_edit", "openai_generate", "async_json", "qwen_comfy",
+                                                                     "ark_seedream"):
             raise APIError(422, "invalid", "图片适配器无效")
         if "prompt" in v:
             allowed = {"content_tags", "duration_minutes", "title_ja", "source_description", "target_min",
@@ -275,7 +276,7 @@ class SwitchIn(BaseModel):
     base_url: str = Field(min_length=8, max_length=300)
     model: str = Field(min_length=1, max_length=100)
     api_key: str | None = Field(None, max_length=500)    # empty: keep the current key
-    adapter: str = Field("openai_edit", pattern="^(openai_edit|openai_generate|qwen_comfy)$")   # image only
+    adapter: str = Field("openai_edit", pattern="^(openai_edit|openai_generate|qwen_comfy|ark_seedream)$")   # image only
     size: str = Field("1536x1024", pattern=r"^\d{3,4}x\d{3,4}$")                    # image only
 
 

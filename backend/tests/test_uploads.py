@@ -668,3 +668,35 @@ def test_qwen_comfy_adapter(tmp_path, monkeypatch):
     assert res.data == png and seen["polls"] == 2
     assert body.count(b'name="images"') == 2 and "我的提示词".encode() in body and b"\r\n\r\n9\r\n" in body
     assert b'name="seed"\r\n\r\n0\r\n' not in body           # random seed, never the server's fixed 0
+
+
+def test_ark_seedream_adapter(tmp_path, monkeypatch):
+    """火山方舟 Seedream: JSON to /images/generations, screenshot + reference as data URIs, no watermark."""
+    import base64
+    import httpx
+    from PIL import Image
+    from app.ai import providers as P
+    shot, ref = tmp_path / "shot.png", tmp_path / "ref.jpg"
+    Image.new("RGB", (64, 36), (1, 2, 3)).save(shot)
+    Image.new("RGB", (32, 32), (9, 9, 9)).save(ref)
+    png = shot.read_bytes()
+    seen = {}
+
+    def handler(request):
+        assert request.method == "POST" and request.url.path == "/api/v3/images/generations"
+        assert request.headers["authorization"] == "Bearer k-123"
+        seen["body"] = json.loads(request.content)
+        return httpx.Response(200, json={"model": "m", "data": [{"url": "https://tos.example.com/a.png", "size": "2560x1440"}],
+                                         "usage": {"generated_images": 1}})
+    monkeypatch.setattr(P, "_client", lambda timeout: httpx.Client(transport=httpx.MockTransport(handler)))
+    monkeypatch.setattr(P, "_fetch_image", lambda url, timeout: png if url == "https://tos.example.com/a.png" else b"")
+    cfg = {"adapter": "ark_seedream", "base_url": "https://ark.cn-beijing.volces.com/api/v3",
+           "model": "doubao-seedream-4-0-250828", "size": "2560x1440"}
+    assert P.needs_key(cfg)
+    res = P.image_edit(cfg, "k-123", "我的提示词", shot, [ref])
+    b = seen["body"]
+    assert res.data == png and res.usage == {"generated_images": 1}
+    assert b["model"] == "doubao-seedream-4-0-250828" and b["prompt"] == "我的提示词" and b["size"] == "2560x1440"
+    assert b["watermark"] is False and b["sequential_image_generation"] == "disabled"
+    assert [u.split(",")[0] for u in b["image"]] == ["data:image/png;base64", "data:image/jpeg;base64"]
+    assert base64.b64decode(b["image"][0].split(",", 1)[1]) == png

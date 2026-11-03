@@ -9,6 +9,8 @@ real screenshot).  Supported adapters:
   * qwen_comfy       self-hosted Qwen-Image (ComfyUI wrapper): POST {base}/api/v1/images/img2img
                      (multipart, images repeated), poll {base}/api/v1/jobs/{id}?wait=false,
                      download {base}/media/...; no API key needed
+  * ark_seedream     火山方舟 Seedream: POST {base}/images/generations (JSON; reference images
+                     as data URIs in "image"), base e.g. https://ark.cn-beijing.volces.com/api/v3
 Responses may be base64 (b64_json) or a URL that is downloaded with checks.
 
 ``base_url`` may point at your US relay (e.g. https://m.yaml.uk/v1), which
@@ -221,6 +223,16 @@ def image_edit(cfg: dict, api_key: str, prompt: str, reference_png: Path, extra_
                             else _fetch_image(str(res), timeout)
                         j = pj
                         break
+            elif adapter == "ark_seedream":
+                body = {"model": cfg["model"], "prompt": prompt, "size": cfg.get("size") or "2560x1440",
+                        "image": [f"data:{_mime(p)};base64,{base64.b64encode(p.read_bytes()).decode()}" for p in refs],
+                        "sequential_image_generation": "disabled", "response_format": "url",
+                        "watermark": bool(cfg.get("watermark", False)), "stream": False}
+                r = c.post(base + "/images/generations", headers=h, json=body)
+                if r.status_code != 200:
+                    raise _classify(r)
+                j = r.json()
+                img = _image_from_payload(j, timeout)
             elif adapter == "qwen_comfy":
                 img, j, r = _qwen_comfy(c, cfg, base, h, prompt, refs, timeout)
             else:

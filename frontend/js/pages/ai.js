@@ -47,6 +47,18 @@ function QwenFields({ c, set }) {
     <${Field} label="反向提示词（可选）"><input value=${q.negative_prompt} onInput=${(e) => setQ('negative_prompt', e.target.value)} /><//>`;
 }
 
+// 火山方舟 Seedream: picking it fills in the Ark address, a Seedream model and a 16:9 size
+const ARK_BASE = 'https://ark.cn-beijing.volces.com/api/v3';
+const ARK_MODEL = 'doubao-seedream-4-0-250828';
+const arkDefaults = (c) => ({ base_url: ARK_BASE, size: '2560x1440',
+  model: /^(doubao-seedream|ep-)/.test(c.model || '') ? c.model : ARK_MODEL });
+
+function ArkNotice() {
+  return html`<div class="notice info small" style="margin-bottom:8px">火山方舟 Seedream：API 密钥在火山方舟控制台“API Key 管理”里点“查看”复制（列表里的 apikey-2026… 只是名字，不是密钥）。
+      模型要先在控制台“开通管理”里开通，模型名以控制台显示的 Model ID 为准（例如 ${ARK_MODEL}），也可以填推理接入点 ep-…。
+      视频截图（图1）和封面参考图（图2）会一起发过去；尺寸建议 16:9，例如 2560x1440（总像素不能低于 1280x720）。每张约 10–30 秒，默认不加“AI 生成”水印。</div>`;
+}
+
 // Try the cover prompt in the box on a real recording screenshot before saving it for good
 function CoverPreview({ prompt, onSave }) {
   const sources = useApi('/sources');
@@ -73,7 +85,7 @@ function CoverPreview({ prompt, onSave }) {
         <option value="">截图来源：最新的视频</option>
         ${(sources.data?.items || []).map((s) => html`<option value=${s.id}>${s.display_name || s.room_id}</option>`)}
         <option value="library">本地素材库</option></select>
-      <${Btn} kind="primary" disabled=${busy || !prompt} onClick=${go}>${busy ? '正在生成…（官方接口约 20–90 秒，自建 Qwen 约 5–25 分钟，请停留在本页）' : '保存并预览封面'}<//>
+      <${Btn} kind="primary" disabled=${busy || !prompt} onClick=${go}>${busy ? '正在生成…（官方接口约 10–90 秒，自建 Qwen 约 5–25 分钟，请停留在本页）' : '保存并预览封面'}<//>
     </div>
     ${res && !res.ok && html`<div class="notice err" style="margin-top:10px">${res.error}</div>`}
     ${res && res.ok && html`<div style="margin-top:10px">
@@ -98,12 +110,15 @@ function ProviderCard({ kind, cfg, setCfg, secrets, onSave }) {
       <${Field} label="模型"><input value=${c.model} onInput=${(e) => set('model', e.target.value)} placeholder=${isImg ? 'gpt-image-2' : 'gpt-4o-mini'} /><//>
     </div>
     ${isImg && html`<div class="fields-3">
-      <${Field} label="接口类型" hint="必须支持用截图作为参考图"><select value=${c.adapter} onChange=${(e) => set('adapter', e.target.value)}>
-        <option value="openai_edit">OpenAI 图片编辑（参考图）</option><option value="async_json">异步任务接口</option>
+      <${Field} label="接口类型" hint="必须支持用截图作为参考图"><select value=${c.adapter} onChange=${(e) => (e.target.value === 'ark_seedream'
+          ? setCfg({ ...c, adapter: 'ark_seedream', ...arkDefaults(c) }) : set('adapter', e.target.value))}>
+        <option value="openai_edit">OpenAI 图片编辑（参考图）</option><option value="ark_seedream">火山方舟 Seedream（豆包生图）</option>
+        <option value="async_json">异步任务接口</option>
         <option value="qwen_comfy">Qwen-Image（自建 ComfyUI 接口）</option><option value="openai_generate">纯文生图（不推荐）</option></select><//>
       ${c.adapter !== 'qwen_comfy' && html`<${Field} label="尺寸"><input value=${c.size} onInput=${(e) => set('size', e.target.value)} /><//>
-      <${Field} label="质量"><input value=${c.quality} onInput=${(e) => set('quality', e.target.value)} /><//>`}
+      ${c.adapter !== 'ark_seedream' && html`<${Field} label="质量"><input value=${c.quality} onInput=${(e) => set('quality', e.target.value)} /><//>`}`}
     </div>`}
+    ${isImg && c.adapter === 'ark_seedream' && html`<${ArkNotice} />`}
     ${isImg && c.adapter === 'qwen_comfy' && html`<${QwenFields} c=${c} set=${set} />`}
     <${Field} label="API 密钥" hint="加密保存，不会出现在页面、日志或邮件中"><${KeyInput} name=${isImg ? 'ai_image_key' : 'ai_text_key'} isSet=${secrets[isImg ? 'ai_image_key' : 'ai_text_key']} /><//>
     <div class="fields-3">
@@ -169,8 +184,9 @@ function SwitchApi({ text, img, onDone }) {
       <${Field} label="API 密钥" hint=${p.keyHint + '；留空则沿用当前密钥'}><input type="password" autocomplete="new-password" value=${f.api_key}
         placeholder="sk-..." onInput=${(e) => setF({ ...f, api_key: e.target.value })} /><//>
       ${kind === 'image' && html`
-        <${Field} label="参考图" hint="封面要参考视频截图；服务商不支持图片编辑时选“只用文字生成”"><select value=${f.adapter} onChange=${(e) => setF({ ...f, adapter: e.target.value })}>
-          <option value="openai_edit">支持参考图（推荐）</option><option value="qwen_comfy">Qwen-Image（自建 ComfyUI 接口，无需密钥）</option>
+        <${Field} label="参考图" hint="封面要参考视频截图；服务商不支持图片编辑时选“只用文字生成”"><select value=${f.adapter} onChange=${(e) => setF(e.target.value === 'ark_seedream'
+          ? { ...f, adapter: 'ark_seedream', preset: 'direct', ...arkDefaults(f) } : { ...f, adapter: e.target.value })}>
+          <option value="openai_edit">支持参考图（推荐）</option><option value="ark_seedream">火山方舟 Seedream（豆包生图）</option><option value="qwen_comfy">Qwen-Image（自建 ComfyUI 接口，无需密钥）</option>
           <option value="openai_generate">只用文字生成</option></select><//>
         <${Field} label="尺寸"><input value=${f.size} onInput=${(e) => setF({ ...f, size: e.target.value })} /><//>`}
     </div>
