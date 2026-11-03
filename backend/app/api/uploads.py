@@ -18,6 +18,7 @@ from ..core.geometry import LayoutError, resolve_layout
 from ..db import get_db, utcnow
 from ..jobs import states as S
 from ..jobs import uploads as U
+from ..jobs.system import disk_free_gb
 from ..media.ffmpeg import FFmpegError, ffprobe, run_ffmpeg
 from ..models import Channel, Job, LibraryDownload, MediaFile, RecordingSession, Template, TemplateVersion, User
 from . import serializers as ser
@@ -28,6 +29,20 @@ router = APIRouter(prefix="/api/v1/uploads", tags=["uploads"])
 US = 1_000_000
 VIDEO_EXT = (".mp4", ".mkv", ".ts", ".flv", ".mov", ".m4v", ".webm", ".avi")
 _HHMM = re.compile(r"([01]\d|2[0-3]):[0-5]\d")
+# room left after an upload for rendering (about one hour of video: parts + final, see handlers.render)
+UPLOAD_HEADROOM_GB = 6
+
+
+def _check_disk(db: Session, incoming_bytes: int) -> None:
+    """Refuse an upload that would leave too little disk for rendering: a full disk
+    stops every render (and with it every publication) until space is freed."""
+    floor = float(settings_store.get(db, "disk").get("min_free_gb", 10)) + UPLOAD_HEADROOM_GB
+    free = disk_free_gb()
+    after = free - incoming_bytes / 1024 ** 3
+    if after < floor:
+        raise APIError(507, "disk_full",
+                       f"服务器磁盘空间不足：剩余 {free:.1f} GB，上传后需至少保留 {floor:.0f} GB 用于合成视频。"
+                       "请先在素材库删除一些视频（已发布的会自动删除）")
 
 
 def _templates(db: Session) -> list[dict]:
@@ -152,6 +167,7 @@ async def upload_video(file: UploadFile = File(...), db: Session = Depends(get_d
     ext = Path(name).suffix.lower()
     if ext not in VIDEO_EXT:
         raise APIError(422, "bad_type", "只支持 " + " / ".join(e[1:] for e in VIDEO_EXT) + " 视频")
+    _check_disk(db, file.size or 0)
     d = get_settings().recordings_dir / "local_uploads"
     d.mkdir(parents=True, exist_ok=True)
     dest = d / f"up_{uuid.uuid4().hex[:12]}{ext}"
@@ -374,7 +390,7 @@ def chunked_list(u: User = Depends(current_user)):
 
 
 @router.post("/chunked")
-def chunked_start(body: ChunkedIn, u: User = Depends(current_user)):
+def chunked_start(body: ChunkedIn, db: Session = Depends(get_db), u: User = Depends(current_user)):
     name = Path(body.filename).name
     if Path(name).suffix.lower() not in VIDEO_EXT:
         raise APIError(422, "bad_type", "只支持 " + " / ".join(e[1:] for e in VIDEO_EXT) + " 视频")
@@ -382,7 +398,16 @@ def chunked_start(body: ChunkedIn, u: User = Depends(current_user)):
         meta = json.loads(m.read_text())
         if meta["filename"] == name and meta["size"] == body.size:
             part = m.with_suffix(".part")
-            return {"id": m.stem, "received": part.stat().st_size if part.exists() else 0}
+            received = part.stat().st_size if part.exists() else 0
+            _check_disk(db, body.size - received)
+            return {"id": m.stem, "received": received}
+    src = U.upload_source_id(db)
+    if src is not None and db.scalar(
+            select(MediaFile.id).join(RecordingSession, RecordingSession.id == MediaFile.session_id)
+            .where(MediaFile.source_id == src, MediaFile.status != "deleted", MediaFile.size == body.size,
+                   RecordingSession.title == name[:250]).limit(1)):
+        raise APIError(409, "duplicate", "素材库里已经有这个视频（文件名和大小都相同），已跳过")
+    _check_disk(db, body.size)
     uid = uuid.uuid4().hex[:24]
     (_partial_dir() / f"{uid}.json").write_text(json.dumps({"filename": name, "size": body.size,
                                                             "created_at": utcnow().isoformat()}))

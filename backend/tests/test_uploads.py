@@ -13,6 +13,13 @@ US = 1_000_000
 PW = "Str0ng!Passw0rd"
 
 
+@pytest.fixture(autouse=True)
+def _roomy_disk(monkeypatch):
+    """Uploads check free disk space; don't depend on the test machine's disk."""
+    from app.api import uploads as api_up
+    monkeypatch.setattr(api_up, "disk_free_gb", lambda: 100.0)
+
+
 @pytest.fixture(scope="module")
 def up_world(database, tmp_path_factory):
     from app import settings_store
@@ -434,10 +441,36 @@ def test_resumable_upload(up_world, client, tmp_path):
     assert r.status_code == 200, r.text
     assert any(i["id"] == r.json()["id"] for i in client.get("/api/v1/uploads").json()["items"])
     assert all(x["id"] != uid for x in client.get("/api/v1/uploads/chunked").json()["items"])
+    # the same file again (once the media worker has measured it) is refused, not stored twice
+    from app.db import session_scope
+    from app.models import MediaFile
+    with session_scope() as db:
+        db.scalar(select(MediaFile).where(MediaFile.session_id == r.json()["id"])).size = len(data)
+    dup = client.post("/api/v1/uploads/chunked", json={"filename": "chunked.ts", "size": len(data)})
+    assert dup.status_code == 409 and "已经有这个视频" in dup.text
     # cancelling an unfinished one removes it
     uid2 = client.post("/api/v1/uploads/chunked", json={"filename": "other.mp4", "size": 10}).json()["id"]
     assert client.delete(f"/api/v1/uploads/chunked/{uid2}").status_code == 200
     assert client.post(f"/api/v1/uploads/chunked/{uid2}/finish").status_code == 404
+
+
+def test_upload_refused_when_disk_low(up_world, client, monkeypatch):
+    """An upload must not fill the disk: renders (and so all publishing) stop when it is full."""
+    from app.api import uploads as api_up
+    from app.services import scheduler
+    from app.db import session_scope
+    from app.models import AlertState
+    gb = 1024 ** 3
+    monkeypatch.setattr(api_up, "disk_free_gb", lambda: 20.0)      # floor: 10 GB min_free + 6 GB headroom
+    assert client.post("/api/v1/uploads/chunked", json={"filename": "a.mp4", "size": 3 * gb}).status_code == 200
+    r = client.post("/api/v1/uploads/chunked", json={"filename": "b.mp4", "size": 5 * gb})
+    assert r.status_code == 507 and "磁盘空间不足" in r.text
+    # a library-only panel (no live source) still gets the disk alert
+    monkeypatch.setattr(scheduler, "disk_free_gb", lambda: 0.7)
+    scheduler.health_checks()
+    with session_scope() as db:
+        st = db.get(AlertState, "disk_low:system:disk")
+        assert st is not None and st.active
 
 
 def test_download_from_link(up_world, client, monkeypatch, tmp_path):

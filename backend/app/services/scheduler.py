@@ -262,7 +262,13 @@ def health_checks() -> None:
                 alerts.resolve_alert(db, "service_down", "service", name)
         disk = settings_store.get(db, "disk")
         free = disk_free_gb()
-        if free >= float(disk.get("min_free_gb", 10)) + 2:
+        min_free = float(disk.get("min_free_gb", 10))
+        if free < min_free:
+            # also without live sources (library-only panels): renders wait here silently otherwise
+            alerts.raise_alert(db, "disk_low", "system", "disk", f"剩余 {free:.1f} GB，低于 {min_free:g} GB",
+                               severity="critical", object_name="服务器磁盘",
+                               detail={"paused": True, "action": "已暂停新录制与新合成；请在素材库删除一些视频"})
+        elif free >= min_free + 2:
             alerts.resolve_alert(db, "disk_low", "system", "disk")
         if mem_available_mb() < 300:
             alerts.raise_alert(db, "memory_pressure", "system", "memory",
