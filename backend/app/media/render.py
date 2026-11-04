@@ -113,6 +113,16 @@ def _sec(us: int) -> str:
     return f"{us / 1_000_000:.6f}"
 
 
+def _frames(us: int, fps: int) -> int:
+    return max(1, round(us * fps / 1_000_000))
+
+
+# A still image is decoded and scaled once, then repeated as a stream; re-decoding
+# and lanczos-scaling it for every frame cost ~40% of the render time.
+def _hold(fps: int) -> str:
+    return f",loop=loop=-1:size=1,setpts=N/{fps}/TB"
+
+
 def build_part_args(part: Part, layout: Layout, asset_paths: dict[int, str], enc: EncodeParams,
                     fade_ms: int, out_path: str, preview_frames: int | None = None) -> list[str]:
     """FFmpeg arguments that render one part (or a single preview frame)."""
@@ -124,16 +134,16 @@ def build_part_args(part: Part, layout: Layout, asset_paths: dict[int, str], enc
     fc: list[str] = []
 
     if layout.background_asset_id is not None:
-        args += ["-loop", "1", "-framerate", str(fps), "-t", dur, "-i", asset_paths[layout.background_asset_id]]
+        args += ["-i", asset_paths[layout.background_asset_id]]
         bg_in = inputs
         inputs += 1
         if layout.background_fit == "contain":
             fc.append(f"[{bg_in}:v]scale={W}:{H}:force_original_aspect_ratio=decrease:flags=lanczos,"
                       f"pad={W}:{H}:(ow-iw)/2:(oh-ih)/2:color={layout.background_color},"
-                      f"setsar=1,fps={fps},format=yuv420p[bg]")
+                      f"setsar=1,format=yuv420p{_hold(fps)}[bg]")
         else:
             fc.append(f"[{bg_in}:v]scale={W}:{H}:force_original_aspect_ratio=increase:flags=lanczos,"
-                      f"crop={W}:{H},setsar=1,fps={fps},format=yuv420p[bg]")
+                      f"crop={W}:{H},setsar=1,format=yuv420p{_hold(fps)}[bg]")
     else:
         fc.append(f"color=c={layout.background_color}:s={W}x{H}:r={fps}:d={dur},format=yuv420p[bg]")
 
@@ -147,7 +157,7 @@ def build_part_args(part: Part, layout: Layout, asset_paths: dict[int, str], enc
 
     cur = "c0"
     for i, st in enumerate(layout.stickers):
-        args += ["-loop", "1", "-framerate", str(fps), "-t", dur, "-i", asset_paths[st.asset_id]]
+        args += ["-i", asset_paths[st.asset_id]]
         sin = inputs
         inputs += 1
         chain = f"[{sin}:v]format=rgba,scale={st.scale_w}:{st.scale_h}:flags=lanczos"
@@ -155,21 +165,28 @@ def build_part_args(part: Part, layout: Layout, asset_paths: dict[int, str], enc
             chain += f",crop={st.crop.w}:{st.crop.h}:{st.crop.x}:{st.crop.y}"
         if st.opacity < 0.999:
             chain += f",colorchannelmixer=aa={st.opacity:.3f}"
-        chain += f"[s{i}]"
+        chain += f"{_hold(fps)}[s{i}]"
         fc.append(chain)
         nxt = f"c{i + 1}"
         fc.append(f"[{cur}][s{i}]overlay=x={st.x}:y={st.y}:format=auto:eof_action=pass[{nxt}]")
         cur = nxt
-    fc.append(f"[{cur}]format=yuv420p,setsar=1[vout]")
+    # Exactly N frames and N * rate / fps samples per part: the parts are joined by
+    # stream copy, so any audio/video length difference would add up across them.
+    n = _frames(D, fps)
+    samples = n * enc.audio_rate // fps
+    fc.append(f"[{cur}]format=yuv420p,setsar=1,tpad=stop_mode=clone:stop=-1,trim=end_frame={n}[vout]")
 
     layout_name = "mono" if part.audio_channels == 1 else "stereo"
-    achain = f"[0:a]aresample={enc.audio_rate},aformat=sample_fmts=s16:channel_layouts={layout_name}"
+    # audio that starts later than the video (seen in live recordings) is filled with silence
+    # from t=0, keeping it in sync instead of shifting it forward
+    achain = (f"[0:a]aresample={enc.audio_rate}:async=1:first_pts=0,"
+              f"aformat=sample_fmts=s16:channel_layouts={layout_name}")
     fd = fade_ms / 1000.0
     if fd > 0 and part.fade_in:
         achain += f",afade=t=in:st=0:d={fd:.3f}"
     if fd > 0 and part.fade_out:
         achain += f",afade=t=out:st={max(0.0, D / 1e6 - fd):.6f}:d={fd:.3f}"
-    achain += f",apad=whole_dur={dur}[aout]"
+    achain += f",apad=whole_len={samples},atrim=end_sample={samples}[aout]"
     if not preview_frames:
         fc.append(achain)
 
@@ -255,17 +272,20 @@ def render_outro_part(src: str, out_dir: Path, width: int, height: int, enc: Enc
     partial = out_dir / "outro_part.mkv.partial"
     info = ffprobe(src)
     fps = enc.fps
+    n = _frames(info.duration_us, fps)
+    samples = n * enc.audio_rate // fps
     vf = (f"[0:v]scale={width}:{height}:force_original_aspect_ratio=decrease,"
-          f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,fps={fps},format=yuv420p[v]")
+          f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,fps={fps},format=yuv420p,"
+          f"tpad=stop_mode=clone:stop=-1,trim=end_frame={n}[v]")
     args = ["-i", str(src)]
     if info.has_audio:
-        af = f"[0:a]aresample={enc.audio_rate},aformat=channel_layouts=stereo[a]"
+        af = (f"[0:a]aresample={enc.audio_rate}:async=1:first_pts=0,aformat=channel_layouts=stereo,"
+              f"apad=whole_len={samples},atrim=end_sample={samples}[a]")
     else:
-        args += ["-f", "lavfi", "-t", f"{info.duration_us / 1e6:.3f}", "-i",
+        args += ["-f", "lavfi", "-t", f"{info.duration_us / 1e6 + 1:.3f}", "-i",
                  f"anullsrc=r={enc.audio_rate}:cl=stereo"]
-        af = "[1:a]anull[a]"
-    args += ["-filter_complex", vf + ";" + af, "-map", "[v]", "-map", "[a]",
-             "-t", f"{info.duration_us / 1e6:.3f}",
+        af = f"[1:a]atrim=end_sample={samples}[a]"
+    args += ["-filter_complex", vf + ";" + af, "-map", "[v]", "-map", "[a]",    # lengths set by trim / atrim
              "-c:v", "libx264", "-preset", enc.preset, "-crf", str(enc.crf),
              "-g", str(enc.gop), "-keyint_min", str(enc.gop), "-sc_threshold", "0",
              "-pix_fmt", "yuv420p", "-r", str(fps),

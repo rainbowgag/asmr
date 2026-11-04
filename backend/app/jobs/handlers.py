@@ -456,10 +456,20 @@ def handle_qc(job_id: int, hb) -> S.Outcome:
                           tolerance_s=float(qc.get("duration_tolerance_s", 1.0)),
                           decode_check=qc.get("decode_check", "full"), cancel_check=_cancel_check(hb))
     if not rep["ok"]:
-        # bad render: drop parts and render again (counts as an attempt)
+        # bad render: drop parts and render again.  The attempt counter restarts once the
+        # render succeeds, so count QC failures here: the same input renders the same way,
+        # and an endless render -> QC loop would block every later job.
+        problems = "; ".join(rep["problems"])
+        with session_scope() as db:
+            job = db.get(Job, job_id, with_for_update=True)
+            n = int((job.output or {}).get("qc_technical_failures", 0)) + 1
+            job.output = {**(job.output or {}), "qc_technical_failures": n}
         shutil.rmtree(Path(job.work_dir) / "parts", ignore_errors=True)
         final.unlink(missing_ok=True)
-        raise S.Retryable("qc_technical", "技术质检未通过: " + "; ".join(rep["problems"]))
+        if n >= 2:
+            raise S.Blocked("qc_technical", f"技术质检连续 {n} 次未通过（{problems}），重新合成结果相同，已停止；"
+                            "更新面板后在任务详情里点重试", "job_failed")
+        raise S.Retryable("qc_technical", "技术质检未通过: " + problems)
 
     cfg = VadConfig(threshold=thr, neg_threshold_delta=float(vad_cfg.get("neg_threshold_delta", 0.15)),
                     min_speech_ms=int(vad_cfg.get("min_speech_ms", 90)),
@@ -510,7 +520,8 @@ def handle_qc(job_id: int, hb) -> S.Outcome:
     no_talk = sp["speech_ratio"] == 0.0 and sp["longest_speech_us"] == 0
     return S.Outcome.advance(S.GENERATING, "质检通过",
                              qc={"ok": True, "duration_us": rep["duration_us"], "av_diff_ms": rep["av_diff_ms"],
-                                 "speech_ratio": sp["speech_ratio"], "no_talking_verified": no_talk})
+                                 "speech_ratio": sp["speech_ratio"], "no_talking_verified": no_talk},
+                             qc_technical_failures=0)
 
 
 # =========================================================== GENERATING ===

@@ -98,6 +98,46 @@ def test_render_concat_qc(broadcast, tmp_path):
     assert rs["ok"], rs
 
 
+def _stream_lengths(path) -> tuple[int, int]:
+    """(video frames, audio samples) actually stored in a file."""
+    out = subprocess.run(["ffprobe", "-v", "error", "-count_frames", "-show_entries",
+                          "stream=codec_type,nb_read_frames:stream_tags=DURATION", "-of", "json", str(path)],
+                         capture_output=True, text=True, check=True).stdout
+    import json
+    st = {s["codec_type"]: s for s in json.loads(out)["streams"]}
+    pcm = subprocess.run(["ffmpeg", "-v", "error", "-i", str(path), "-map", "0:a:0", "-f", "s16le", "-ac", "1", "-"],
+                         capture_output=True, check=True).stdout
+    return int(st["video"]["nb_read_frames"]), len(pcm) // 2
+
+
+def test_parts_have_exact_lengths_when_audio_starts_late(broadcast, tmp_path):
+    """芒果 #11: audio began 0.145 s after video; each part's audio overran its video a little,
+    the overruns added up over the joined parts (123 ms) and QC failed on every re-render."""
+    late = tmp_path / "late_audio.ts"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(broadcast), "-itsoffset", "0.145", "-i", str(broadcast),
+                    "-map", "0:v", "-map", "1:a", "-c", "copy", "-f", "mpegts", str(late)], check=True)
+    bg = make_background(tmp_path / "bg.png")
+    st = make_sticker(tmp_path / "st.png")
+    info = ffprobe(late)
+    layout = resolve_layout(_template(info.width, info.height), info.width, info.height)
+    media = {1: [{"id": 7, "path": str(late), "session_offset_us": 0, "duration_us": info.duration_us,
+                  "width": info.width, "height": info.height, "audio_channels": 2, "run_no": 0}]}
+    pieces = [{"order": i, "session_id": 1, "start_us": a * US, "end_us": (a + 3) * US + 7_000}
+              for i, a in enumerate((0, 10, 20, 30))]
+    enc = EncodeParams(preset="ultrafast")
+    parts = plan_parts(pieces, media, enc.fps)
+    recs = [render_part(p, layout, {1: str(bg), 2: str(st)}, enc, 20, tmp_path) for p in parts]
+    for p, r in zip(parts, recs):
+        frames, samples = _stream_lengths(r["path"])
+        n = round(p.duration_us * enc.fps / US)
+        assert frames == n and samples == n * enc.audio_rate // enc.fps, (p.idx, frames, samples)
+    out = tmp_path / "final.mp4"
+    concat_parts([r["path"] for r in recs], out, enc)
+    rep = technical_check(out, sum(p.duration_us for p in parts), enc)
+    assert rep["ok"], rep
+    assert rep["av_diff_ms"] is None or rep["av_diff_ms"] <= 30
+
+
 def test_render_part_no_background_flash_when_video_starts_late(broadcast, tmp_path):
     """Shorts #13/#14: video began 0.25-1.6 s after audio, first frames showed the bare background."""
     src = delay_video(broadcast, tmp_path / "late.ts", 1.0)
