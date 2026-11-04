@@ -80,12 +80,6 @@ def me(ws: WebSession = Depends(current_session), u: User = Depends(current_user
     return {"username": u.username, "csrf_token": ws.csrf_token}
 
 
-@router.get("/auth/forward")
-def forward_auth(u: User = Depends(current_user)):
-    """Caddy forward_auth for /browser/: 200 only with a valid panel session."""
-    return {"ok": True}
-
-
 class PasswordChange(BaseModel):
     old_password: str
     new_password: str

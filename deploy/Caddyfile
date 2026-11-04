@@ -15,23 +15,6 @@
 		Strict-Transport-Security "max-age=31536000"
 		-Server
 	}
-	# remote browser: only for a logged-in panel session
-	redir /browser /browser/
-	handle /browser/* {
-		forward_auth web:8000 {
-			uri /api/v1/auth/forward
-			# the auth check is a plain GET: do not forward the websocket upgrade
-			header_up -Connection
-			header_up -Upgrade
-		}
-		reverse_proxy browser:3000 {
-			flush_interval -1
-			transport http {
-				read_timeout 0
-				write_timeout 0
-			}
-		}
-	}
 	handle {
 		reverse_proxy web:8000 {
 			flush_interval -1

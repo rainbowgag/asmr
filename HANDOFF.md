@@ -39,7 +39,7 @@ v2.2 已部署在香港 VPS 并在线运行（长视频与 Shorts 都已实际�
   - `always`：每分钟检查，开播即录；
   - `window`：每天只设**开始时间**（`record_window_start`），该时间后到当天 24:00 之间开播才录；无结束时间（由时长上限控制）；正在录的不会被截断。
 - 直播源可**删除**（软删除）；模板可**删除**（被直播源引用时拒绝）。
-- 服务器上的**远程浏览器**（不是内置浏览器）用于登录 YouTube Studio：仪表盘卡片 → `/browser/`。
+- 远程浏览器（linuxserver/chromium）已在 v2.12.0 移除；YouTube 频道在用户自己的浏览器里授权（频道页“+ 授权 YouTube 频道”）。
 - 模板编辑器：允许**放大画面并裁剪**（裁剪越界不报错，自动夹紧；视频框可大于画布）。
 - **背景音乐**上传：音乐不够长自动循环，多出部分剪掉；有片尾时音乐在片尾前结束。
 - **换 AI API 的简单方法**：AI 设置页"切换 API"，先测试再保存；预设：中转链接 / 普通 API / 旧 OpenAI 中转。
@@ -58,7 +58,7 @@ v2.2 已部署在香港 VPS 并在线运行（长视频与 Shorts 都已实际�
 | 任务队列 | 数据库租约队列（planner / render / publish 角色），数据库是唯一权威，任何服务重启后从库恢复 |
 | 媒体 | FFmpeg（分段渲染 mkv+PCM → concat → 可选 BGM 混音 → 片尾）、Silero VAD（onnx，`backend/app/models/`） |
 | 前端 | Preact + htm，**无构建步骤**，依赖已内置在 `frontend/vendor` |
-| 部署 | Docker Compose（`compose.yaml`，profile `run`）、Caddy 2（HTTPS）、linuxserver/chromium（Selkies）远程浏览器 |
+| 部署 | Docker Compose（`compose.yaml`，profile `run`）、Caddy 2（HTTPS） |
 | AI | OpenAI 兼容接口（文字 + 图片 `gpt-image-2`），经美国 VPS 中转 |
 | 上传 | YouTube Data API v3（OAuth，断点续传） |
 | 美国中转 | Caddy（docker, host 网络）+ 纯标准库 Python 中转面板 `relay/panel/relay_panel.py` |
@@ -108,12 +108,12 @@ asmr-autopub/
 | 项 | 内容 |
 | --- | --- |
 | IP / 域名 | 154.12.17.159 / `2.yaml.uk` |
-| 用途 | 全部业务：录制、VAD、合成、质检、AI 调用、上传 YouTube、邮件、网页面板、远程浏览器 |
+| 用途 | 全部业务：录制、VAD、合成、质检、AI 调用、上传 YouTube、邮件、网页面板 |
 | 代码路径 | `/opt/asmr-autopub`（首次部署时解压到 `/opt` 并执行 install.sh；之后都在这里覆盖升级）。如有疑问，在服务器上 `ls /opt/asmr-autopub/deploy/upgrade.sh` 确认 |
-| 服务（docker compose，project 名 `asmr`） | `db`(postgres16) `web`(FastAPI :8000，容器内) `caddy` + profile `run`：`scheduler` `recorder` `worker` `publisher` `notifier` `browser`(chromium :3000，容器内) |
-| 对外端口 | 80、443（含 443/udp）、**8443**（管理面板主入口），均由 caddy 暴露；web/browser/db 不对外 |
-| 网址 | 面板 `https://2.yaml.uk:8443`；OAuth 回调 `https://2.yaml.uk/api/v1/oauth/youtube/callback`；远程浏览器 `https://2.yaml.uk:8443/browser/`（需先登录面板，Caddy forward_auth 到 `/api/v1/auth/forward`） |
-| 数据 | docker 卷 `pgdata`（数据库）、`appdata`（/data：录像、成片、素材）、`browser_config`（远程浏览器的 Google 登录态）、`caddy_data` |
+| 服务（docker compose，project 名 `asmr`） | `db`(postgres16) `web`(FastAPI :8000，容器内) `caddy` + profile `run`：`scheduler` `recorder` `worker` `publisher` `notifier` |
+| 对外端口 | 80、443（含 443/udp）、**8443**（管理面板主入口），均由 caddy 暴露；web/db 不对外 |
+| 网址 | 面板 `https://2.yaml.uk:8443`；OAuth 回调 `https://2.yaml.uk/api/v1/oauth/youtube/callback` |
+| 数据 | docker 卷 `pgdata`（数据库）、`appdata`（/data：录像、成片、素材）、`caddy_data` |
 | 定时任务 | 每天 03:30 `deploy/backup.sh`（install.sh 安装） |
 
 ### 5.2 美国 VPS — AI 中转
@@ -173,7 +173,7 @@ docker compose --profile run up -d                    # 启动全部
 docker compose --profile run stop                     # 停止全部（不删数据）
 docker compose --profile run restart worker           # 重启某个服务
 docker compose restart caddy                          # 改了 deploy/Caddyfile 后必须 restart（单文件 bind mount，reload 读不到新文件）
-docker compose --profile run logs -f --tail=200 worker   # 日志：web scheduler recorder worker publisher notifier browser caddy db
+docker compose --profile run logs -f --tail=200 worker   # 日志：web scheduler recorder worker publisher notifier caddy db
 docker compose build                                  # 构建镜像 asmr-autopub:current
 docker compose run --rm web migrate                   # 数据库迁移
 bash deploy/upgrade.sh                                # 标准升级：备份 → 构建 → 迁移 → 重启（旧镜像保留为 :previous）
@@ -249,7 +249,7 @@ Google Cloud 项目未通过 YouTube API 合规审核，API 上传的视频会�
 | 每频道每日长视频上限 | ✅ | #12 正在等次日 00:05 |
 | 错误邮件 / 异常中心 / 6 小时提醒 | ✅ | 收到 #15 的报错和提醒邮件 |
 | 服务心跳线程（长渲染不再误报"服务停止"） | ✅ | 修复后未再误报 |
-| 远程浏览器 `/browser/`（Selkies + forward_auth） | ✅ | 修复 websocket 400 后用户可打开 |
+| 远程浏览器 `/browser/` | 已移除（v2.12.0） | 授权改在用户自己的浏览器里完成 |
 | 美国中转面板 + 中转链接 + 证书 + 每周重启 cron | ✅ | 面板可访问，香港端 AI 调用经中转 |
 | AI 标题（无内容标签时跳过 AI，用本地模板） | ✅ | 按设计 |
 | 封面只保留 "ASMR"（text_mode=fixed） | 🧪 | 设置已改；建议核对最新一期封面 |
@@ -287,7 +287,6 @@ Google Cloud 项目未通过 YouTube API 合规审核，API 上传的视频会�
 | YouTube OAuth 客户端与刷新令牌 | 香港数据库（加密） | 上传与发布 |
 | SMTP 账号密码 | 香港数据库（加密） | 发邮件 |
 | 抖音 Cookie（当前不用，匿名录制） | 香港数据库（加密） | 可选登录录制 |
-| 远程浏览器里的 Google 登录态 | 香港 docker 卷 `browser_config` | YouTube Studio |
 | 中转面板管理密码 | 美国 `/root/relay-panel/data/` | 登录中转面板 |
 | 两台 VPS 的 SSH 密码 | 用户自己保管（FinalShell 已保存会话） | 运维登录，由用户本人登录 |
 
@@ -312,7 +311,8 @@ bash <(curl -fsSL https://sui.yaml.uk:18443/asmr/install.sh)   # 备用
 
 ### 12.2 发布新版本
 1. 改代码 → 提交 → 改 `backend/app/version.py` 和 `CHANGELOG.md`（`## v<版本>` 段落是更新说明）→ 提交。
-2. `bash tools/make_release.sh ../release` → 生成 `D:\claude\douyinfabuelease\`（本地留存一份）。
+2. `bash tools/make_release.sh ../release` → 生成 `D:\claude\douyinfabu
+elease\`（本地留存一份）。
 3. 把 release 目录内容上传到美国 `/root/asmr-mirror`（先传包，最后传 `latest.json` 和 `MANIFEST.sha256`）；备用源 10 分钟内自动同步，也可在 sui 上手动执行 `asmr-mirror-sync`。
 4. 各面板“系统设置 → 版本更新”即可看到新版本。
 

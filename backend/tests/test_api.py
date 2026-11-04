@@ -237,11 +237,9 @@ def test_music_upload_and_template_bgm(client, admin, tmp_path):
     client.delete(f"/api/v1/templates/{t['id']}")
 
 
-def test_forward_auth_for_remote_browser(client, admin, database):
-    from fastapi.testclient import TestClient
-    from app.main import create_app
-    assert client.get("/api/v1/auth/forward").status_code == 200
-    assert TestClient(create_app()).get("/api/v1/auth/forward").status_code == 401
+def test_remote_browser_is_gone(client, admin, database):
+    """v2.12 removed the remote browser: no auth hook for it is left."""
+    assert client.get("/api/v1/auth/forward").status_code == 404
 
 
 def test_image_api_switch_keeps_old_on_failure(client, admin, monkeypatch):

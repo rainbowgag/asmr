@@ -17,6 +17,13 @@ docker compose run --rm --no-deps --entrypoint pip web freeze > backend/requirem
 docker compose run --rm web migrate
 docker compose up -d web caddy
 docker compose --profile run up -d
+# v2.12 removed the remote browser (Chromium desktop): drop its container, its 4–5 GB image
+# and the Google sign-in it kept, so nothing of it is left running or on disk
+if docker ps -a --format '{{.Names}}' | grep -qx asmr-browser-1; then
+  docker rm -f asmr-browser-1 >/dev/null && echo "已移除远程浏览器容器"
+fi
+docker volume rm asmr_browser_config >/dev/null 2>&1 && echo "已删除远程浏览器的登录数据" || true
+docker image rm lscr.io/linuxserver/chromium:latest >/dev/null 2>&1 && echo "已删除远程浏览器镜像" || true
 # the Caddyfile is a bind-mounted single file: after the new version replaced it,
 # only a container restart picks up the new file (reload would read the old inode)
 docker compose restart caddy

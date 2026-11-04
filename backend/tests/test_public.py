@@ -51,8 +51,8 @@ def test_authorized_domain():
     assert authorized_domain("asmr.example.co.uk") == "example.co.uk"
 
 
-def test_remote_browser_oauth_link(client):
-    """Authorising in the remote browser: a one-time link; the callback needs no panel session."""
+def test_oauth_start_and_callback(client):
+    """Authorising YouTube: a one-time state in the Google link; the callback needs no panel session."""
     from urllib.parse import parse_qs, urlparse
     from app import settings_store
     from app.db import session_scope
@@ -60,20 +60,22 @@ def test_remote_browser_oauth_link(client):
     with session_scope() as db:
         settings_store.put(db, "youtube", {"client_id": "cid.apps.googleusercontent.com"})
         settings_store.put_secret(db, "google_client_secret", "secret")
-    r = client.post("/api/v1/oauth/youtube/link")
-    assert r.status_code == 200, r.text
-    q = parse_qs(urlparse(r.json()["url"]).query)
+    r = client.get("/api/v1/oauth/youtube/start", follow_redirects=False)
+    assert r.status_code == 302, r.text
+    q = parse_qs(urlparse(r.headers["location"]).query)
     state = q["state"][0]
     assert q["client_id"] == ["cid.apps.googleusercontent.com"] and "youtube.upload" in q["scope"][0]
-    assert client.get(f"/api/v1/oauth/youtube/link-status?state={state}").json()["pending"] is True
-    # Google sends the remote browser (no panel cookie) back with an error: the state is used up
+    from app.models import OAuthState
+    with session_scope() as db:
+        assert db.get(OAuthState, state) is not None
+    # Google sends the browser back (even without a panel cookie) with an error: the state is used up
     from fastapi.testclient import TestClient
     from app.main import create_app
     anon = TestClient(create_app())
     cb = anon.get(f"/api/v1/oauth/youtube/callback?state={state}&error=access_denied", follow_redirects=False)
     assert cb.status_code == 302 and "oauth=denied" in cb.headers["location"]
-    assert client.get(f"/api/v1/oauth/youtube/link-status?state={state}").json()["pending"] is False
-    assert client.post("/api/v1/oauth/youtube/link", headers={"X-CSRF-Token": "nope"}).status_code == 403
+    with session_scope() as db:
+        assert db.get(OAuthState, state) is None
 
 
 def test_index_loads_versioned_static(client):

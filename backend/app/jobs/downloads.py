@@ -8,6 +8,7 @@ row set to "canceled" stops the download at the next progress update.
 from __future__ import annotations
 
 import logging
+import shutil
 import time
 import uuid
 from pathlib import Path
@@ -16,7 +17,7 @@ from sqlalchemy import select
 
 from ..config import get_settings
 from ..db import session_scope, utcnow
-from ..media.ffmpeg import FFmpegError, ffprobe
+from ..media.ffmpeg import FFmpegError, ffprobe, run_ffmpeg
 from ..models import LibraryDownload
 from ..security import UnsafeURL, check_public_url
 from . import uploads as U
@@ -61,10 +62,20 @@ def _fetch(row_id: int, url: str, dest_dir: Path) -> tuple[Path, str]:
             r.updated_at = utcnow()
 
     opts = {
-        "outtmpl": str(dest_dir / f"{stem}.%(ext)s"), "format": "bv*+ba/b", "merge_output_format": "mp4",
+        # H.264 + AAC first (bilibili and YouTube also offer HEVC / AV1 / Opus); anything else is
+        # converted afterwards, so the library always gets a standard MP4
+        "outtmpl": str(dest_dir / f"{stem}.%(ext)s"), "format": FORMAT, "merge_output_format": "mp4",
         "noplaylist": True, "quiet": True, "no_warnings": True, "noprogress": True, "progress_hooks": [hook],
-        "ffmpeg_location": get_settings().ffmpeg_bin, "retries": 3, "socket_timeout": 30,
+        "retries": 3, "fragment_retries": 5, "socket_timeout": 30,
+        # in 10 MB ranges: bilibili's CDN answers a whole-file request from servers with
+        # "HTTP Error 567" but serves byte ranges
+        "http_chunk_size": 10 * 1024 * 1024,
     }
+    # yt-dlp takes ffmpeg_location as a path: a bare "ffmpeg" made it report ffmpeg as missing and
+    # every site that serves picture and sound separately (bilibili) failed at the merge
+    ff = shutil.which(get_settings().ffmpeg_bin)
+    if ff:
+        opts["ffmpeg_location"] = ff
     with yt_dlp.YoutubeDL(opts) as ydl:
         info = ydl.extract_info(url, download=True)
     files = sorted(dest_dir.glob(f"{stem}.*"), key=lambda p: p.stat().st_size, reverse=True)
@@ -73,6 +84,27 @@ def _fetch(row_id: int, url: str, dest_dir: Path) -> tuple[Path, str]:
         raise RuntimeError("下载完成但没有找到视频文件")
     title = str((info or {}).get("title") or files[0].stem)[:200]
     return files[0], title
+
+
+FORMAT = ("bv*[vcodec^=avc1]+ba[acodec^=mp4a]/bv*[vcodec^=avc1]+ba/b[vcodec^=avc1]/"
+          "bv*[vcodec^=avc]+ba/bv*+ba/b")
+
+
+def to_standard_mp4(path: Path) -> Path:
+    """H.264 video + AAC audio in an MP4 file.  Copied when the streams already are,
+    re-encoded otherwise (HEVC / AV1 / VP9 video, Opus audio, FLV / MKV / WebM files)."""
+    info = ffprobe(path, timeout=180)
+    if path.suffix.lower() == ".mp4" and info.vcodec == "h264" and info.acodec == "aac":
+        return path
+    out = path.with_name(path.stem + "_std.mp4")
+    partial = out.with_suffix(".mp4.partial")
+    v = ["-c:v", "copy"] if info.vcodec == "h264" else         ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p"]
+    a = ["-c:a", "copy"] if info.acodec == "aac" else ["-c:a", "aac", "-b:a", "192k"]
+    run_ffmpeg(["-i", str(path), "-map", "0:v:0", "-map", "0:a:0", *v, *a, "-movflags", "+faststart",
+                "-f", "mp4", str(partial)], total_us=info.duration_us)
+    partial.replace(out)
+    path.unlink(missing_ok=True)
+    return out
 
 
 def run_one() -> bool:
@@ -92,6 +124,7 @@ def run_one() -> bool:
     path = None
     try:
         path, title = _fetch(rid, url, dest_dir)
+        path = to_standard_mp4(path)
         info = ffprobe(path, timeout=180)
         if not info.has_video or not info.has_audio or info.duration_us < 2 * US:
             raise RuntimeError("下载到的文件不是同时有画面和声音的视频")

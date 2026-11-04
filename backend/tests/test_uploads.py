@@ -491,8 +491,47 @@ def test_download_from_link(up_world, client, monkeypatch, tmp_path):
     d = client.get("/api/v1/uploads").json()
     row = next(x for x in d["downloads"] if x["url"] == "https://example.com/v.mp4")
     assert row["status"] == "done" and row["item_id"], row
-    assert next(i for i in d["items"] if i["id"] == row["item_id"])["filename"] == "网络上的视频.ts"
+    item = next(i for i in d["items"] if i["id"] == row["item_id"])
+    assert item["filename"] == "网络上的视频.mp4"                    # stored as a standard MP4
+    from app.db import session_scope
+    from app.media.ffmpeg import ffprobe
+    from app.models import MediaFile
+    with session_scope() as db:
+        stored = db.scalar(select(MediaFile).where(MediaFile.session_id == item["id"])).path
+    info = ffprobe(stored)
+    assert stored.endswith(".mp4") and (info.vcodec, info.acodec) == ("h264", "aac")
     assert downloads.run_one() is False                             # nothing left
+
+
+def test_download_passes_ffmpeg_to_ytdlp(tmp_path, monkeypatch):
+    """耳边: bilibili failed with "merging of multiple formats but ffmpeg is not installed":
+    yt-dlp got the bare name "ffmpeg", which it treats as a path."""
+    import shutil
+    import yt_dlp
+    from app.jobs import downloads
+    seen = {}
+
+    class FakeYDL:
+        def __init__(self, opts):
+            seen.update(opts)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def extract_info(self, url, download):
+            (tmp_path / "dl_x.mp4").write_bytes(b"x")
+            return {"title": "B站视频"}
+    monkeypatch.setattr(yt_dlp, "YoutubeDL", FakeYDL)
+    monkeypatch.setattr(downloads.uuid, "uuid4", lambda: type("U", (), {"hex": "x" * 32})())
+    (tmp_path / "dl_xxxxxxxxxxxx.mp4").write_bytes(b"x")
+    downloads._fetch(1, "https://www.bilibili.com/video/BV1J44y1J7wc/", tmp_path)
+    assert seen["ffmpeg_location"] == shutil.which("ffmpeg") and seen["ffmpeg_location"]
+    assert seen["format"].startswith("bv*[vcodec^=avc1]+ba[acodec^=mp4a]")
+    assert seen["merge_output_format"] == "mp4" and seen["noplaylist"] is True
+    assert seen["http_chunk_size"] == 10 * 1024 * 1024        # bilibili: HTTP 567 without byte ranges
 
 
 def test_trim_intro_and_auto_publish(up_world, client, tmp_path):
@@ -745,3 +784,87 @@ def test_resend_thumbnail(up_world, client, monkeypatch, tmp_path):
     with session_scope() as db:
         p = db.scalar(select(Publication).where(Publication.job_id == jid))
         assert p.thumbnail_set and "thumbnail_error" not in p.remote_status
+
+
+def test_shorts_only_video(up_world, client, tmp_path):
+    """A library video set to "Shorts only": never published whole; Shorts with its own length and
+    template are cut from it (also with the library Shorts switch off) until its material runs out."""
+    from app import settings_store
+    from app.core import intervals as iv
+    from app.core.template_schema import default_template
+    from app.db import session_scope
+    from app.jobs import cleanup
+    from app.jobs import handlers as H
+    from app.jobs import states as S
+    from app.jobs import uploads as U
+    from app.media.ffmpeg import ffprobe
+    from app.models import Job, MediaFile, RecordingSession, SpeechInterval, Template, TemplateVersion
+    from app.services import scheduler
+    clip = make_broadcast(tmp_path / "only_shorts.ts", 40, speech_at=[15])
+    with session_scope() as db:
+        sess = U.add_library_item(db, clip, ffprobe(clip).duration_us, "only_shorts.ts")
+        tpl = Template(name="Shorts 只发")
+        db.add(tpl)
+        db.flush()
+        tv = TemplateVersion(template_id=tpl.id, version=1, spec=default_template(540, 960, portrait=True))
+        db.add(tv)
+        db.flush()
+        tpl.current_version_id = tv.id
+        settings_store.put(db, "auto_run", True)
+        settings_store.replace(db, "library_shorts", {"enabled": False, "per_day": 10, "clip_seconds": 6,
+                                                      "template_id": None, "channel_id": up_world["channel"],
+                                                      "publish_slots": ["12:00"], "remove_speech": True})
+        sid, tpl_id, tv_id = sess.id, tpl.id, tv.id
+    _run_media()
+    try:
+        # no Shorts template anywhere yet: refused with a reason
+        r = client.put(f"/api/v1/uploads/{sid}/mode", json={"mode": "shorts", "seconds": 12})
+        assert r.status_code == 422 and "Shorts 模板" in r.text
+        r = client.put(f"/api/v1/uploads/{sid}/mode", json={"mode": "shorts", "seconds": 12, "template_id": tpl_id,
+                                                           "max": 0, "remove_speech": True})
+        assert r.status_code == 200, r.text
+        it = next(i for i in r.json()["items"] if i["id"] == sid)
+        assert it["mode"] == "shorts" and it["shorts"]["seconds"] == 12 and it["shorts"]["made"] == 0
+        # never published as a whole video
+        r = client.post("/api/v1/uploads/publish", json={"ids": [sid], "channel_id": up_world["channel"],
+                                                         "template_mode": "none"})
+        res = next(x for x in r.json()["results"] if x["id"] == sid)
+        assert res["ok"] is False and "只发 Shorts" in res["error"]
+
+        jobs = []
+        for _ in range(6):
+            if scheduler.create_library_short_jobs() == 0:
+                break
+            with session_scope() as db:
+                j = db.scalars(select(Job).where(Job.kind == "short").order_by(Job.id.desc())).first()
+                assert j.config_snapshot["library_item"]["session_id"] == sid and j.template_version_id == tv_id
+                jid = j.id
+            _run_media()
+            _drain("planner", H.handlers_for("planner"))
+            with session_scope() as db:
+                j = db.get(Job, jid)
+                jobs.append((j.stage, j.hold))
+                if j.hold == S.CANCELED:
+                    break
+                assert j.stage == S.RENDERING, (j.stage, j.hold, j.error_message)
+                p = j.output["plan"]["pieces"][0]
+                assert p["session_id"] == sid and p["end_us"] - p["start_us"] == 12 * US
+                speech = [(s.start_us, s.end_us) for s in db.scalars(
+                    select(SpeechInterval).where(SpeechInterval.session_id == sid))]
+                assert not iv.intersect([(p["start_us"], p["end_us"])], speech)
+        made = [x for x in jobs if x[1] != S.CANCELED]
+        assert 1 <= len(made) <= 3 and jobs[-1][1] == S.CANCELED, jobs   # 40 s minus speech: a few 12 s clips
+        assert scheduler.create_library_short_jobs() == 0                # finished: nothing more from it
+        with session_scope() as db:
+            assert db.get(RecordingSession, sid).upload_shorts["exhausted"] is True
+            for j in db.scalars(select(Job).where(Job.kind == "short", Job.hold.is_(None))):
+                j.hold = S.CANCELED
+        cleanup.run()                                                    # finished Shorts-only video is removed
+        with session_scope() as db:
+            assert db.scalar(select(MediaFile).where(MediaFile.session_id == sid)).status == "deleted"
+    finally:
+        with session_scope() as db:
+            settings_store.put(db, "auto_run", False)
+            settings_store.replace(db, "library_shorts", {"enabled": False})
+            for j in db.scalars(select(Job).where(Job.kind == "short", Job.hold.is_(None))):
+                j.hold = S.CANCELED

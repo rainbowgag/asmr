@@ -26,6 +26,8 @@ from . import states as S
 UPLOAD_PLATFORM = "upload"
 UPLOAD_ROOM = "local"
 PRIVACY = ("scheduled", "public", "private")
+FULL, SHORTS = "full", "shorts"          # RecordingSession.upload_mode
+SHORTS_SECONDS = (5, 180)                # YouTube Shorts may be up to 3 minutes
 
 
 class UploadError(ValueError):
@@ -143,6 +145,8 @@ def publish_item(db: Session, sess: RecordingSession, opts: dict) -> Job:
     frame; older callers pass use_template / template_id instead), remove_speech,
     title_mode ("ai" | "filename"), privacy ("scheduled" | "public" | "private"),
     per_day, publish_slots.  The whole file is reserved for the job."""
+    if (sess.upload_mode or FULL) == SHORTS:
+        raise UploadError("这个视频设置为“只发 Shorts”，不发布完整视频；要发完整视频请先把发布方式改回“完整视频”")
     if live_job(item_jobs(db, [sess.id]).get(sess.id, [])) is not None:
         raise UploadError("这个视频已经在发布队列里或已发布")
     mf = db.scalar(select(MediaFile).where(MediaFile.session_id == sess.id).order_by(MediaFile.seq).limit(1))
@@ -228,6 +232,42 @@ def create_upload_job(db: Session, path: Path, duration_us: int, filename: str, 
                                    "remove_speech": remove_speech, "title": title, **opts})
 
 
+def shorts_options(db: Session, sess: RecordingSession) -> dict:
+    """A Shorts-only video's options, filled in from the library Shorts settings."""
+    ls = settings_store.get(db, "library_shorts")
+    o = sess.upload_shorts or {}
+    return {"seconds": float(o.get("seconds") or ls.get("clip_seconds", 18)),
+            "template_id": o.get("template_id") or ls.get("template_id"),
+            "max": int(o.get("max") or 0),
+            "remove_speech": bool(o.get("remove_speech", ls.get("remove_speech", True))),
+            "exhausted": bool(o.get("exhausted"))}
+
+
+def item_short_counts(db: Session) -> dict[int, int]:
+    """Shorts made (or being made) per Shorts-only library video."""
+    out: dict[int, int] = {}
+    for j in db.scalars(select(Job).where(Job.kind == "short", (Job.hold.is_(None)) | (Job.hold != S.CANCELED))):
+        sid = ((j.config_snapshot or {}).get("library_item") or {}).get("session_id")
+        if sid is not None:
+            out[int(sid)] = out.get(int(sid), 0) + 1
+    return out
+
+
+def check_shorts_template(db: Session, sess: RecordingSession, template_id: int | None) -> Template:
+    """The (portrait) Shorts template a video is cut with; it must fit the video's frame shape."""
+    tpl = usable_template(db, template_id)
+    if tpl is None:
+        raise UploadError("请选择 Shorts 模板（竖屏），或先在素材库 Shorts 设置里选默认 Shorts 模板")
+    mf = db.scalar(select(MediaFile).where(MediaFile.session_id == sess.id).order_by(MediaFile.seq).limit(1))
+    if mf is not None and mf.width and mf.height:
+        try:
+            resolve_layout(db.get(TemplateVersion, tpl.current_version_id).spec, mf.width, mf.height)
+        except LayoutError as e:
+            raise UploadError(f"Shorts 模板“{tpl.name}”和这个视频的画面比例不一致（{e}）；请选别的模板，"
+                              "或用这个视频新建一个竖屏模板")
+    return tpl
+
+
 INTRO = "intro"
 
 
@@ -296,7 +336,7 @@ def auto_publish(db: Session) -> list[str]:
                           .order_by(RecordingSession.id)):
         if want <= 0:
             break
-        if sess.id in owned:
+        if sess.id in owned or (sess.upload_mode or FULL) == SHORTS:
             continue
         mf = db.scalar(select(MediaFile).where(MediaFile.session_id == sess.id, MediaFile.status == "ok").limit(1))
         if mf is None:

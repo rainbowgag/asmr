@@ -189,6 +189,10 @@ class RecordingSession(Base):
     title: Mapped[str] = mapped_column(String(255), default="")
     # local library: the template made / chosen for this video (None: the library default)
     upload_template_id: Mapped[int | None] = mapped_column(ForeignKey("templates.id", ondelete="SET NULL"))
+    # local library: "full" = published as a whole video, "shorts" = only Shorts are cut from it
+    upload_mode: Mapped[str] = mapped_column(String(16), default="full", server_default="full")
+    # Shorts-only options: {"seconds": 30, "template_id": 5, "max": 0 (no limit), "remove_speech": true}
+    upload_shorts: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}")
 
 
 class MediaFile(Base):

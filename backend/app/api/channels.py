@@ -80,21 +80,6 @@ def oauth_start(request: Request, channel_pk: int | None = None, db: Session = D
     return RedirectResponse(_new_auth_url(db, ws.user_id, channel_pk), status_code=302)
 
 
-@router.post("/oauth/youtube/link")
-def oauth_link(channel_pk: int | None = None, db: Session = Depends(get_db), u: User = Depends(current_user)):
-    """The same authorisation link as /start, returned as text so it can be opened in the
-    remote browser (already signed in to Google / YouTube).  The callback needs no panel
-    session: the one-time state in the link is what identifies the request."""
-    return {"url": _new_auth_url(db, u.id, channel_pk), "expires_in": 1800}
-
-
-@router.get("/oauth/youtube/link-status")
-def oauth_link_status(state: str, db: Session = Depends(get_db), u: User = Depends(current_user)):
-    """The callback deletes the state, so a vanished state means Google sent the user back."""
-    st = db.get(OAuthState, state)
-    return {"pending": st is not None and st.user_id == u.id}
-
-
 @router.get("/oauth/youtube/callback")
 def oauth_callback(request: Request, state: str = "", code: str = "", error: str = "",
                    db: Session = Depends(get_db)):

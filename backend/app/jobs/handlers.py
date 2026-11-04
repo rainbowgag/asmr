@@ -84,6 +84,9 @@ def _plan_short(db, job: Job, src: LiveSource, snap: dict) -> S.Outcome:
     sh = {**settings_store.get(db, "shorts"), **(snap.get("shorts") or {})}
     library = src.platform == "upload"
     ls = {**settings_store.get(db, "library_shorts"), **(snap.get("library_shorts") or {})} if library else {}
+    item = snap.get("library_item") if library else None     # a video set to "Shorts only"
+    if item:
+        ls = {**ls, "clip_seconds": item["seconds"], "remove_speech": item["remove_speech"]}
     clip_us = int(float((ls or sh).get("clip_seconds", 18)) * US)
     pad_us = int(float(pc.get("speech_pad_s", 0.7)) * US)
     since = None if library else utcnow() - timedelta(days=int(sh.get("lookback_days", 3)))
@@ -92,7 +95,32 @@ def _plan_short(db, job: Job, src: LiveSource, snap: dict) -> S.Outcome:
                                               (Job.hold.is_(None)) | (Job.hold != S.CANCELED))):
         for pc_ in ((other.output or {}).get("plan") or {}).get("pieces", []):
             used.setdefault(int(pc_["session_id"]), []).append((int(pc_["start_us"]), int(pc_["end_us"])))
-    if library:
+    if library and item:
+        sid = int(item["session_id"])
+        sess = db.get(RecordingSession, sid)
+        f = db.scalar(select(MediaFile).where(MediaFile.session_id == sid).order_by(MediaFile.seq).limit(1))
+        if sess is None or sess.status == "deleted" or f is None or f.status in ("deleted", "bad"):
+            return S.Outcome(hold=S.CANCELED, note="这个视频已从素材库删除，不再做 Shorts")
+        if item["remove_speech"] and f.vad_status in ("pending", "skipped", "running"):
+            return S.Outcome.wait(60, "正在检测视频里的讲话，检测完再截取 Shorts 片段")
+        if item["remove_speech"] and f.vad_status != "done":
+            raise S.Blocked("upload_vad", f"讲话检测失败：{f.vad_error or f.vad_status}", "job_failed")
+        fits = _library_session_ok(db, job)
+        cands = material.short_candidates(db, src.id, pad_us, clip_us, None, used,
+                                          keep_speech=not item["remove_speech"],
+                                          session_ok=lambda s: s.id == sid and fits(s))
+        if not cands:
+            if not fits(sess):
+                raise S.Blocked("shorts_template", "Shorts 模板和这个视频的画面比例不一致，请在素材库给它换一个 Shorts 模板",
+                                "job_failed")
+            # every usable span of this video is used up: it is finished, the next video gets its turn
+            o = dict(sess.upload_shorts or {})
+            o["exhausted"] = True
+            sess.upload_shorts = o
+            what = "无人声片段" if item["remove_speech"] else "片段"
+            return S.Outcome(hold=S.CANCELED, note=f"《{sess.title}》已经没有剩余的 {clip_us / US:.0f} 秒{what}，"
+                                                   "这个视频的 Shorts 已做完")
+    elif library:
         cands = material.short_candidates(db, src.id, pad_us, clip_us, None, used,
                                           keep_speech=not ls.get("remove_speech", True),
                                           session_ok=_library_session_ok(db, job))
@@ -444,8 +472,8 @@ def handle_qc(job_id: int, hb) -> S.Outcome:
         # an upload published as it is never had its talking checked or removed
         if job.kind == "upload":
             check_speech = bool((snap.get("upload") or {}).get("remove_speech"))
-        elif src.platform == "upload":     # library Shorts: their own switch
-            check_speech = bool((snap.get("library_shorts") or {}).get("remove_speech", True))
+        elif src.platform == "upload":     # library Shorts: their own switch (or the video's own)
+            check_speech = bool((snap.get("library_item") or snap.get("library_shorts") or {}).get("remove_speech", True))
         else:
             check_speech = src.remove_speech is not False
     final = Path(final_info.get("path", ""))

@@ -77,28 +77,6 @@ services:
     command: ["notifier"]
     profiles: ["run"]
 
-  # Remote Chromium (Selkies) for YouTube Studio etc.  Not published on any
-  # port: reachable only through Caddy at /browser/ after the panel login.
-  browser:
-    image: lscr.io/linuxserver/chromium:latest
-    restart: unless-stopped
-    profiles: ["run"]
-    environment:
-      PUID: "1000"
-      PGID: "1000"
-      TZ: ${TZ:-Asia/Shanghai}
-      SUBFOLDER: /browser/
-      TITLE: 远程浏览器
-      HARDEN_DESKTOP: "true"          # no terminal / sudo / file transfer in the web desktop
-      LC_ALL: zh_CN.UTF-8
-      CHROME_CLI: "--lang=zh-CN https://studio.youtube.com"
-    volumes:
-      - browser_config:/config      # keeps the Google sign-in between restarts
-    shm_size: 1gb
-    mem_limit: 1536m
-    cpus: "1.5"
-    logging: *logging
-
   caddy:
     image: caddy:2
     restart: unless-stopped
@@ -118,7 +96,6 @@ services:
     logging: *logging
 
 volumes:
-  browser_config:
   pgdata:
   appdata:
   caddy_data:

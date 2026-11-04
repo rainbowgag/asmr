@@ -129,29 +129,6 @@ function ShortsSettings() {
   </div>`;
 }
 
-function RemoteBrowser() {
-  const [open, setOpen] = useState(false);
-  const [state, setState] = useState(null);   // null | 'ok' | 'down'
-  const [tall, setTall] = useState(false);
-  const check = () => fetch('/browser/', { credentials: 'same-origin' })
-    .then((r) => setState(r.ok ? 'ok' : 'down')).catch(() => setState('down'));
-  const start = () => { setOpen(true); check(); };
-  return html`<div class="card"><h2>远程浏览器<span class="spacer"></span>
-      ${open && html`<${Btn} sm onClick=${() => setTall(!tall)}>${tall ? '缩小' : '放大'}<//>
-        <a class="btn sm" href="/browser/" target="_blank" rel="noopener">新窗口打开 ↗</a>
-        <${Btn} sm onClick=${() => setOpen(false)}>关闭<//>`}</h2>
-    ${!open ? html`<div class="row" style="align-items:center;gap:12px">
-        <${Btn} kind="primary" onClick=${start}>打开远程浏览器<//>
-        <span class="muted small">运行在服务器上的 Chromium，默认打开 YouTube Studio。第一次需要在里面登录绑定频道的 Google 账号，之后会保持登录。</span></div>`
-      : state === 'down' ? html`<div class="notice warn">远程浏览器还没启动（第一次启动需要几分钟下载）。稍后点
-          <${Btn} sm onClick=${check}>重试<//></div>`
-      : html`<iframe src="/browser/" title="远程浏览器" allow="clipboard-read; clipboard-write; fullscreen"
-          style=${`width:100%;height:${tall ? '88vh' : '62vh'};border:0;border-radius:8px;background:#000`}></iframe>
-        <div class="muted small" style="margin-top:6px">在画面里点一下再打字。不用时点“关闭”，可以节省服务器带宽和 CPU。
-          登录状态保存在服务器上，只有登录了本面板的人才能打开。</div>`}
-  </div>`;
-}
-
 export function Dashboard() {
   const [d, setD] = useState(null);
   const [err, setErr] = useState(null);
@@ -188,7 +165,6 @@ export function Dashboard() {
     <${Checklist} dash=${d} />
     <${DurationSettings} />
     <${ShortsSettings} />
-    <${RemoteBrowser} />
     <div class="grid g4">
       <div class="card stat"><div class="k">进行中任务</div><div class="v">${active}</div><div class="s">已定时 ${c.SCHEDULED || 0}</div></div>
       <div class="card stat"><div class="k">今日发布 / 上传</div><div class="v">${d.published_today} / ${d.uploaded_today}</div><div class="s">累计公开 ${c.PUBLISHED || 0} · 私享 ${c.READY_PRIVATE || 0}</div></div>

@@ -77,6 +77,7 @@ def _library(db: Session) -> list[dict]:
     media = {f.session_id: f for f in db.scalars(select(MediaFile).where(
         MediaFile.session_id.in_([s.id for s in sessions] or [0])).order_by(MediaFile.seq.desc()))}
     jobs = U.item_jobs(db, [s.id for s in sessions])
+    shorts_made = U.item_short_counts(db)
     items = []
     for s in sessions:
         mf, jl = media.get(s.id), jobs.get(s.id, [])
@@ -93,6 +94,8 @@ def _library(db: Session) -> list[dict]:
             "template_id": s.upload_template_id if tsrc == "item" else None,
             "template_name": tpl.name if tpl else None, "template_source": tsrc,
             "intro_s": U.intro_seconds(db, s.id),
+            "mode": s.upload_mode or U.FULL,
+            "shorts": {**U.shorts_options(db, s), "made": shorts_made.get(s.id, 0)} if s.upload_mode == U.SHORTS else None,
             "publish": {k: up.get(k) for k in ("use_template", "template_mode", "remove_speech", "privacy", "per_day",
                                                  "publish_slots")} if j else None,
             "attempts": len(jl)})
@@ -242,7 +245,7 @@ def publish(body: PublishIn, db: Session = Depends(get_db), u: User = Depends(cu
 class LibraryShortsIn(BaseModel):
     enabled: bool = False
     per_day: int = Field(2, ge=1, le=10)
-    clip_seconds: float = Field(18, ge=5, le=60)
+    clip_seconds: float = Field(18, ge=U.SHORTS_SECONDS[0], le=U.SHORTS_SECONDS[1])
     template_id: int | None = None
     channel_id: int | None = None
     publish_slots: list[str] = ["12:00", "18:00"]
@@ -263,6 +266,40 @@ def set_library_shorts(body: LibraryShortsIn, db: Session = Depends(get_db), u: 
     value = {**body.model_dump(), "publish_slots": sorted(set(body.publish_slots))}
     settings_store.replace(db, "library_shorts", value)
     audit(db, u, "settings", "library_shorts", "update", value)
+    db.commit()
+    return _overview(db)
+
+
+class ItemModeIn(BaseModel):
+    mode: str = Field(pattern="^(full|shorts)$")
+    seconds: float | None = Field(None, ge=U.SHORTS_SECONDS[0], le=U.SHORTS_SECONDS[1])
+    template_id: int | None = None       # None: the library Shorts template
+    max: int = Field(0, ge=0, le=1000)   # 0: until the video's material is used up
+    remove_speech: bool = True
+
+
+@router.put("/{sid}/mode")
+def set_item_mode(sid: int, body: ItemModeIn, db: Session = Depends(get_db), u: User = Depends(current_user)):
+    """Publish a library video as a whole, or only cut Shorts from it (own length / template / count)."""
+    sess = db.get(RecordingSession, sid)
+    if sess is None or not sess.is_upload or sess.status == "deleted":
+        raise APIError(404, "not_found", "视频不存在")
+    if body.mode == U.SHORTS:
+        j = U.live_job(U.item_jobs(db, [sid]).get(sid, []))
+        if j is not None and not (j.stage in S.TERMINAL_STAGES and j.hold is None):
+            raise APIError(409, "queued", "这个视频已经在完整视频的发布队列里；要改成只发 Shorts，请先取消发布")
+        try:
+            U.check_shorts_template(db, sess, body.template_id or settings_store.get(db, "library_shorts").get("template_id"))
+        except U.UploadError as e:
+            raise APIError(422, "template", str(e))
+        prev = sess.upload_shorts or {}
+        sess.upload_shorts = {"seconds": body.seconds, "template_id": body.template_id, "max": body.max,
+                              "remove_speech": body.remove_speech,
+                              # a longer limit or new options give a finished video another chance
+                              "exhausted": bool(prev.get("exhausted")) and prev.get("seconds") == body.seconds
+                              and prev.get("remove_speech") == body.remove_speech}
+    sess.upload_mode = body.mode
+    audit(db, u, "upload", sid, "set_mode", body.model_dump())
     db.commit()
     return _overview(db)
 

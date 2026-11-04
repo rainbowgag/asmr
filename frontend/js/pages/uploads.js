@@ -6,7 +6,7 @@ const ITEM_STATE = {
   published: ['b-ok', '已发布'], uploaded_private: ['b-ok', '已上传(私享)'], problem: ['b-err', '需处理'], missing: ['b-err', '文件缺失'],
 };
 const PRIVACY = { scheduled: '按时间定时公开', public: '上传后立即公开', private: '私享（只上传，不公开）' };
-const FILTERS = [['all', '全部'], ['idle', '未发布'], ['publishing', '发布中'], ['done', '已发布'], ['problem', '需处理']];
+const FILTERS = [['all', '全部'], ['idle', '未发布'], ['shorts', '只发 Shorts'], ['publishing', '发布中'], ['done', '已发布'], ['problem', '需处理']];
 
 // ------------------------------------------------------------- upload queue ---
 // Files go up in 8 MB pieces, so each one can be paused and resumed (also after a
@@ -252,6 +252,45 @@ function TemplateFor({ item, templates, onClose }) {
   <//>`;
 }
 
+// ------------------------------------------------- whole video or Shorts only ---
+function ModeDialog({ item, data, onClose, onDone }) {
+  const ls = data.library_shorts;
+  const o = item.shorts || {};
+  const [mode, setMode] = useState(item.mode || 'full');
+  const [sec, setSec] = useState(o.seconds || ls.clip_seconds || 30);
+  const [tid, setTid] = useState((item.shorts && (item.shorts.template_id !== ls.template_id ? item.shorts.template_id : '')) || '');
+  const [max, setMax] = useState(o.max || 0);
+  const [rs, setRs] = useState(o.remove_speech ?? ls.remove_speech ?? true);
+  const portrait = data.templates.filter((t) => t.height > t.width);
+  const deflt = data.templates.find((t) => t.id === ls.template_id);
+  const save = async () => {
+    try {
+      onDone(await put(`/uploads/${item.id}/mode`, { mode, seconds: +sec || null, template_id: tid ? +tid : null, max: +max || 0, remove_speech: rs }));
+      toast(mode === 'shorts' ? '已设为只发 Shorts' : '已设为发布完整视频', 'ok'); onClose();
+    } catch (e) { toastErr(e); }
+  };
+  return html`<${Modal} title=${'发布方式 · ' + item.filename.slice(0, 40)} onClose=${onClose} footer=${html`<${Btn} onClick=${onClose}>取消<//><${Btn} kind="primary" onClick=${save}>保存<//>`}>
+    <div class="row" style="gap:20px;margin-bottom:12px">
+      <label><input type="radio" checked=${mode === 'full'} onChange=${() => setMode('full')} /> 发布完整视频</label>
+      <label><input type="radio" checked=${mode === 'shorts'} onChange=${() => setMode('shorts')} /> 只发 Shorts（不发完整视频）</label></div>
+    ${mode === 'full' ? html`<p class="small muted">完整视频在素材库里点“发布”（或开启自动发布）后按发布设置发出。</p>` : html`
+      <p class="small muted" style="margin-top:0">从这个视频里截取片段，套上竖屏 Shorts 模板逐条发布，截过的片段不会重复使用。
+        每天条数和发布时间用下面“本地视频自动做 Shorts”的设置；这里设置后即使那个开关关着也会做（需要仪表盘“自动运行”已打开）。
+        多个视频设为只发 Shorts 时轮流做。</p>
+      <div class="fields-2">
+        <${Field} label="每条 Shorts 秒数" hint="5–180 秒（不含模板片尾）"><input type="number" min="5" max="180" value=${sec} onInput=${(e) => setSec(e.target.value)} /><//>
+        <${Field} label="最多做几条" hint="0 = 一直做到这个视频没有可用片段"><input type="number" min="0" max="1000" value=${max} onInput=${(e) => setMax(e.target.value)} /><//>
+        <${Field} label="Shorts 模板（竖屏）" hint=${portrait.length ? '模板的画面比例要和这个视频一致' : '还没有竖屏模板：点这个视频的“做模板”→“新建 Shorts 竖屏模板”'}>
+          <select value=${tid} onChange=${(e) => setTid(e.target.value)}>
+            <option value="">${deflt ? `默认：${deflt.name}` : '默认（未设置，请选一个）'}</option>
+            ${[...portrait, ...data.templates.filter((t) => !(t.height > t.width))].map((t) => html`<option value=${t.id}>${t.name}${t.width ? `（${t.width}×${t.height}）` : ''}</option>`)}</select><//>
+        <${Field} label="去人声" hint=${rs ? '只截没人讲话的片段' : '任意片段都可以截'}>
+          <${Switch} checked=${rs} onChange=${setRs} label=${rs ? '只用无人声片段' : '保留讲话'} /><//>
+      </div>
+      ${item.shorts && html`<p class="small muted">已做 ${item.shorts.made} 条${item.shorts.exhausted ? '，片段已用完' : ''}。</p>`}`}
+  <//>`;
+}
+
 // ------------------------------------------------------------------ library ---
 function Library({ data, reload, setData }) {
   const [sel, setSel] = useState(new Set());
@@ -259,15 +298,18 @@ function Library({ data, reload, setData }) {
   const [dialog, setDialog] = useState(null);
   const [tplFor, setTplFor] = useState(null);
   const [trim, setTrim] = useState(null);
+  const [modeFor, setModeFor] = useState(null);
   const isDone = (x) => x.state === 'published' || x.state === 'uploaded_private';
-  const match = (x) => filter === 'all' || (filter === 'done' ? isDone(x) : x.state === filter);
+  const isShorts = (x) => x.mode === 'shorts';
+  const match = (x) => filter === 'all' || (filter === 'shorts' ? isShorts(x) : filter === 'done' ? isDone(x)
+    : filter === 'idle' ? x.state === 'idle' && !isShorts(x) : x.state === filter);
   const items = data.items.filter(match);
-  const selectable = (x) => x.state === 'idle';
+  const selectable = (x) => x.state === 'idle' && !isShorts(x);
   const chosen = data.items.filter((x) => sel.has(x.id) && selectable(x));
   const toggle = (id) => { const n = new Set(sel); if (n.has(id)) n.delete(id); else n.add(id); setSel(n); };
   const allIdle = items.filter(selectable);
   const counts = {
-    idle: data.items.filter((x) => x.state === 'idle').length, publishing: data.items.filter((x) => x.state === 'publishing').length,
+    idle: data.items.filter((x) => x.state === 'idle' && !isShorts(x)).length, shorts: data.items.filter(isShorts).length, publishing: data.items.filter((x) => x.state === 'publishing').length,
     done: data.items.filter(isDone).length, problem: data.items.filter((x) => x.state === 'problem').length,
   };
   const setTpl = async (x, tid) => {
@@ -303,19 +345,23 @@ function Library({ data, reload, setData }) {
             <option value="">${data.default_template ? `默认：${data.default_template.name}` : '默认（未设置）'}</option>
             ${data.templates.map((t) => html`<option value=${t.id}>${t.name}</option>`)}</select>`
           : x.template_name ? html`${x.template_name}${x.template_source === 'default' ? html` <span class="muted">（默认）</span>` : ''}` : html`<span class="muted">—</span>`}</td>
-        <td>${(() => { const [c, l] = ITEM_STATE[x.state] || ['', x.state]; return html`<span class=${'badge ' + c}>${l}</span>`; })()}
+        <td>${isShorts(x) ? html`<span class="badge b-accent">只发 Shorts</span>
+            <div class="small muted">${x.shorts.seconds} 秒/条 · 已做 ${x.shorts.made}${x.shorts.max ? ` / ${x.shorts.max}` : ''} 条${x.shorts.exhausted ? ' · 已做完' : ''}${x.shorts.remove_speech ? ' · 去人声' : ''}</div>`
+          : (() => { const [c, l] = ITEM_STATE[x.state] || ['', x.state]; return html`<span class=${'badge ' + c}>${l}</span>`; })()}
           ${x.job && html`<div class="small"><a href=${'#/jobs/' + x.job.id}>任务 #${x.job.id}</a> · <${Badge} s=${jobState(x.job)} /></div>`}
           ${x.job?.error_message && x.state === 'problem' && html`<div class="small err-text" title=${x.job.error_message}>${x.job.error_message.slice(0, 60)}</div>`}</td>
         <td class="small">${x.publish ? html`${x.publish.use_template ? (x.publish.template_mode === 'item' ? '按素材模板' : '统一模板') : '原画面'}${x.publish.remove_speech ? ' · 去人声' : ''}<br />${PRIVACY[x.publish.privacy] || ''}${x.publish.privacy === 'scheduled' ? `（每天 ${x.publish.per_day} 个 · ${(x.publish.publish_slots || []).join('、')}）` : ''}` : html`<span class="muted">—</span>`}</td>
         <td class="small" style="max-width:240px">${x.job?.title || '—'}${x.job?.publish_at ? html`<div class="muted">${fmtTime(x.job.publish_at)}</div>` : ''}</td>
         <td style="white-space:nowrap">
-          ${x.state === 'idle' && html`<${Btn} sm kind="primary" onClick=${() => setDialog([x.id])}>发布<//>`}
+          ${x.state === 'idle' && !isShorts(x) && html`<${Btn} sm kind="primary" onClick=${() => setDialog([x.id])}>发布<//>`}
+          ${x.file_ok && (x.state === 'idle' || isShorts(x)) && html`<${Btn} sm onClick=${() => setModeFor(x)}>${isShorts(x) ? 'Shorts 设置' : '发布方式'}<//>`}
           ${x.state === 'publishing' && !x.job?.video_id && html`<${Btn} sm onClick=${() => cancel(x)}>取消发布<//>`}
           ${x.file_ok && html`<${Btn} sm kind="ghost" onClick=${() => setTplFor(x)}>做模板<//>`}
           ${x.state !== 'publishing' && html`<${Btn} sm kind="ghost" onClick=${() => remove([x])}>${x.file_deleted ? '移除记录' : '删除'}<//>`}</td>
       </tr>`)}</tbody></table></div>`}
     ${trim && html`<${TrimDialog} items=${trim} onClose=${() => setTrim(null)} onDone=${(r) => { setData(r); setSel(new Set()); }} />`}
     ${tplFor && html`<${TemplateFor} item=${tplFor} templates=${data.templates} onClose=${() => setTplFor(null)} />`}
+    ${modeFor && html`<${ModeDialog} item=${modeFor} data=${data} onClose=${() => setModeFor(null)} onDone=${setData} />`}
     ${dialog && html`<${PublishDialog} data=${data} ids=${dialog} onClose=${() => setDialog(null)} onDone=${() => { setSel(new Set()); reload(); }} />`}
   </div>`;
 }
@@ -334,12 +380,13 @@ function ShortsCard({ data, onSaved }) {
   };
   return html`<div class="card"><h2>本地视频自动做 Shorts ${dirty && html`<span class="badge b-warn">未保存</span>`}
       <span style="float:right"><${Switch} checked=${v.enabled} onChange=${(x) => set('enabled', x)} label=${v.enabled ? '已开启' : '已关闭'} /></span></h2>
-    <p class="small muted" style="margin-top:0">每天从素材库的视频里自动截取片段，套上竖屏模板做成 Shorts 发布；截过的片段不会重复使用。</p>
+    <p class="small muted" style="margin-top:0">每天从素材库的视频里自动截取片段，套上竖屏模板做成 Shorts 发布；截过的片段不会重复使用。
+      在素材库里把某个视频的“发布方式”设为“只发 Shorts”，就只从那个视频截（用它自己的秒数和模板），而且这个开关关着也会做；每天条数、发布时间、频道用这里的设置。</p>
     ${v.enabled && !data.auto_run && html`<div class="notice warn">仪表盘的“自动运行”还没打开：Shorts 不会自动生成。请到 <a href="#/dashboard">仪表盘</a> 打开它。</div>`}
     ${v.enabled && !data.auto_publication && html`<div class="notice warn">“自动公开/定时公开”没打开：Shorts 会上传但保持私享。</div>`}
     <div class="fields-3">
       <${Field} label="每天几条"><input type="number" min="1" max="10" value=${v.per_day} onInput=${(e) => set('per_day', e.target.value)} /><//>
-      <${Field} label="每条秒数（不含片尾）" hint="5–60 秒"><input type="number" min="5" max="60" value=${v.clip_seconds} onInput=${(e) => set('clip_seconds', e.target.value)} /><//>
+      <${Field} label="每条秒数（不含片尾）" hint="5–180 秒"><input type="number" min="5" max="180" value=${v.clip_seconds} onInput=${(e) => set('clip_seconds', e.target.value)} /><//>
       <${Field} label="每天发布时间"><${TagInput} value=${v.publish_slots} onChange=${(x) => set('publish_slots', x)} placeholder="HH:MM 回车" /><//>
       <${Field} label="Shorts 模板（竖屏）" hint=${portrait.length ? '只会从画面比例和模板一致的视频里截取' : '还没有竖屏模板：在素材库点横屏视频的“做模板”→“新建 Shorts 竖屏模板”'}>
         <select value=${v.template_id || ''} onChange=${(e) => set('template_id', e.target.value)}>

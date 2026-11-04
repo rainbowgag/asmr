@@ -77,6 +77,9 @@ def run(dry_run: bool = False) -> dict:
                                                        Job.stage.not_in(list(S.TERMINAL_STAGES)),
                                                        (Job.hold.is_(None)) | (Job.hold.not_in(list(S.FINAL_HOLDS))))):
                     busy |= {int(p["session_id"]) for p in ((sj.output or {}).get("plan") or {}).get("pieces", [])}
+                    item = (sj.config_snapshot or {}).get("library_item")
+                    if item:                       # not planned yet, but bound to its video
+                        busy.add(int(item["session_id"]))
             for sid, jobs in uploads.item_jobs(db).items():
                 if sid in busy:
                     continue
@@ -95,6 +98,21 @@ def run(dry_run: bool = False) -> dict:
                         freed += _rm(Path(j.work_dir) / "final.mp4") + _rm(Path(j.work_dir) / "parts")
                     j.output = {**(j.output or {}), "source_deleted_at": now.isoformat(),
                                 "final_deleted_at": now.isoformat()}
+            # a "Shorts only" video goes once its Shorts are finished (limit reached or material
+            # used up) and none of them is still being made
+            made = uploads.item_short_counts(db)
+            for sess in db.scalars(select(RecordingSession).where(RecordingSession.source_id == up_src,
+                                                                  RecordingSession.status != "deleted",
+                                                                  RecordingSession.upload_mode == uploads.SHORTS)):
+                o = uploads.shorts_options(db, sess)
+                if sess.id in busy or not (o["exhausted"] or (o["max"] and made.get(sess.id, 0) >= o["max"])):
+                    continue
+                if not dry_run:
+                    for f in db.scalars(select(MediaFile).where(MediaFile.session_id == sess.id,
+                                                                MediaFile.status != "deleted")):
+                        freed += _rm(Path(f.path)) + _rm(Path(f.path + ".jpg"))
+                        f.status, f.deleted_at = "deleted", now
+                        deleted_media += 1
 
         # --- recordings
         jobs_by_id = {j.id: j for j in db.scalars(select(Job))}

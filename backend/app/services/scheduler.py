@@ -183,9 +183,12 @@ def create_short_jobs() -> int:
 
 
 def create_library_short_jobs() -> int:
-    """Shorts cut from the local video library: library_shorts.per_day per local day, one at a time."""
+    """Shorts cut from the local video library: library_shorts.per_day per local day, one at a time.
+    Videos set to "Shorts only" come first (taking turns, fewest Shorts first) with their own
+    length and template -- also when the general library Shorts switch is off; then, if that
+    switch is on, Shorts from any library video."""
     from ..jobs import uploads
-    from ..models import MediaFile
+    from ..models import MediaFile, RecordingSession
     with session_scope() as db:
         if not settings_store.get(db, "auto_run") or settings_store.get(db, "global_pause"):
             return 0
@@ -193,16 +196,11 @@ def create_library_short_jobs() -> int:
         ls = all_settings["library_shorts"]
         per_day = int(ls.get("per_day", 2))
         src_id = uploads.upload_source_id(db)
-        tpl = uploads.usable_template(db, ls.get("template_id"))
-        if not ls.get("enabled") or per_day <= 0 or src_id is None or tpl is None:
+        if per_day <= 0 or src_id is None:
             return 0
         ch = db.get(Channel, ls["channel_id"]) if ls.get("channel_id") else uploads.effective_channel(db)
         if ch is None or not ch.enabled:
             return 0
-        # clips are picked on analysed material: library videos get their speech detection now
-        for f in db.scalars(select(MediaFile).where(MediaFile.source_id == src_id, MediaFile.status == "ok",
-                                                    MediaFile.vad_status == "skipped")):
-            f.vad_status = "pending"
         since = _local_midnight_utc()
         today = db.scalar(select(func.count(Job.id)).where(
             Job.source_id == src_id, Job.kind == "short", Job.created_at >= since,
@@ -212,9 +210,42 @@ def create_library_short_jobs() -> int:
             (Job.hold.is_(None)) | (Job.hold.not_in(list(S.FINAL_HOLDS))))) or 0
         if today >= per_day or waiting:
             return 0
+
+        # 1) videos set to "Shorts only"
+        made = uploads.item_short_counts(db)
+        pick = None
+        for sess in db.scalars(select(RecordingSession).where(RecordingSession.source_id == src_id,
+                                                              RecordingSession.status != "deleted",
+                                                              RecordingSession.upload_mode == uploads.SHORTS)
+                               .order_by(RecordingSession.id)):
+            o = uploads.shorts_options(db, sess)
+            if o["exhausted"] or (o["max"] and made.get(sess.id, 0) >= o["max"]):
+                continue
+            tpl = uploads.usable_template(db, o["template_id"])
+            mf = db.scalar(select(MediaFile).where(MediaFile.session_id == sess.id, MediaFile.status == "ok").limit(1))
+            if tpl is None or mf is None:
+                continue
+            if pick is None or made.get(sess.id, 0) < made.get(pick[0].id, 0):
+                pick = (sess, o, tpl, mf)
+        item = None
+        if pick is not None:
+            sess, o, tpl, mf = pick
+            if o["remove_speech"] and mf.vad_status == "skipped":
+                mf.vad_status = "pending"      # clips are picked on analysed material
+            item = {"session_id": sess.id, "seconds": o["seconds"], "remove_speech": o["remove_speech"]}
+        else:
+            # 2) Shorts from any library video (the library Shorts switch)
+            tpl = uploads.usable_template(db, ls.get("template_id"))
+            if not ls.get("enabled") or tpl is None:
+                return 0
+            for f in db.scalars(select(MediaFile).where(MediaFile.source_id == src_id, MediaFile.status == "ok",
+                                                        MediaFile.vad_status == "skipped")):
+                f.vad_status = "pending"
         src = uploads.upload_source(db)
         snap = {k: all_settings[k] for k in ("pipeline", "encode", "qc", "vad", "title", "shorts")}
         snap["library_shorts"] = ls
+        if item:
+            snap["library_item"] = item
         snap["source"] = {"content_tags_ja": src.content_tags_ja, "content_tags_en": src.content_tags_en}
         db.add(Job(source_id=src_id, channel_id=ch.id, stage=S.WAITING_MATERIAL, kind="short",
                    template_version_id=tpl.current_version_id, config_snapshot=snap, output={}, priority=60))
