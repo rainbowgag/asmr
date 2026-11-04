@@ -138,6 +138,7 @@ DEFAULTS: dict[str, Any] = {
         },
     },
     "title": {
+        "language": "ja",                  # ja | zh: built-in template titles and the YouTube language
         "target_min": 70, "target_max": 95, "hard_limit": 100, "min_len": 40,
         "min_japanese_ratio": 0.5, "similarity": 0.85, "global_check": False,
         "max_regenerations": 3, "history_size": 100,

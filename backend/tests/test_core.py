@@ -173,6 +173,20 @@ def test_fallback_twenty_unique():
     assert len({t.normalize(h) for h in hist}) == 20
 
 
+def test_fallback_follows_title_language():
+    """秋水: the prompt asked for Chinese titles, but the built-in fallback titles were always Japanese."""
+    zh = t.fallback_title([], ["哄睡", "助眠"], ["Deepsleep"], 19, 13, [], POL, language="zh")
+    ja = t.fallback_title([], ["哄睡", "助眠"], ["Deepsleep"], 19, 13, [], POL)
+    kana = lambda s: any(0x3040 <= ord(c) <= 0x30FF for c in s)   # noqa: E731
+    assert not kana(zh) and "哄睡·助眠" in zh and "19" in zh
+    assert kana(ja)
+    # a Chinese title passes the CJK-ratio rule; with Chinese-sized lengths a 20-character title is fine
+    zh_pol = t.TitlePolicy(min_len=15, target_min=30, target_max=60)
+    assert t.check_title("沉浸在哄睡助眠的声音里｜安静放松的睡前时光", [], zh_pol).ok
+    assert "too_short:21" in t.check_title("沉浸在哄睡助眠的声音里｜安静放松的睡前时光", [], POL).reasons
+    assert "medical_claim" in t.check_title("治愈失眠症的助眠声音｜安静放松的睡前时光", [], zh_pol).reasons
+
+
 def test_crop_outside_frame_is_clamped_not_refused():
     from app.core.template_schema import TemplateSpec, default_template
     spec = default_template(1080, 1920)

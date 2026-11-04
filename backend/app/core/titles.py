@@ -11,6 +11,7 @@ FORBIDDEN_CHARS = set("<>")
 # Always rejected: medical / therapeutic claims.
 MEDICAL_TERMS = [
     "治療", "治る", "治す", "医療", "不眠症", "うつ", "鬱", "症状", "効果保証", "診断",
+    "治疗", "治愈", "疗效", "失眠症", "抑郁", "医疗",
     "cure", "cures", "therapy", "therapeutic", "treatment", "insomnia cure", "heal",
 ]
 # Allowed only when the matching tag/flag is present.
@@ -169,12 +170,22 @@ DEFAULT_FALLBACK_TEMPLATES = [
 ]
 
 
+# used when the title language (settings "title.language") is Chinese
+DEFAULT_FALLBACK_TEMPLATES_ZH = [
+    "【ASMR】{tags_ja}陪你放松{minutes}分钟｜睡前助眠·学习工作背景音 No.{n} {tags_en} ASMR",
+    "沉浸在{tags_ja}的声音里{minutes}分钟｜安静放松的睡前时光【ASMR】#{n} {tags_en}",
+    "【{minutes}分钟】{tags_ja}的舒服声音慢慢听｜晚安前的放松时刻 #{n}｜{tags_en} ASMR",
+    "安静夜晚想听的{tags_ja}声音 {minutes}分钟【ASMR】Vol.{n}｜{tags_en} sounds",
+]
+
+
 def fallback_title(templates: list[str], tags_ja: list[str], tags_en: list[str], minutes: int,
-                   number: int, history: list[str], policy: TitlePolicy) -> str:
+                   number: int, history: list[str], policy: TitlePolicy, language: str = "ja") -> str:
     """Approved template + real tags + unique number.  Always returns something valid-length."""
-    tj = "・".join(tags_ja[:3]) or "癒し"
+    zh = language == "zh"
+    tj = ("·" if zh else "・").join(tags_ja[:3]) or ("放松" if zh else "癒し")
     te = " ".join(tags_en[:3]) or "relaxing"
-    tpls = templates or DEFAULT_FALLBACK_TEMPLATES
+    tpls = templates or (DEFAULT_FALLBACK_TEMPLATES_ZH if zh else DEFAULT_FALLBACK_TEMPLATES)
     last = ""
     for k in range(len(tpls) * 3):
         tpl = tpls[(number + k) % len(tpls)]

@@ -570,6 +570,12 @@ SHORTS_FALLBACK = [
     "{tags_ja}の音をちょっとだけ【ASMR】Vol.{n}",
     "眠れない夜に{tags_ja}の音を｜ASMR #{n}",
 ]
+SHORTS_FALLBACK_ZH = [
+    "{tags_ja}的声音，瞬间放松【ASMR】No.{n}",
+    "听了会起鸡皮疙瘩的{tags_ja}声音 #{n}｜{tags_en} ASMR",
+    "来一点{tags_ja}的声音【ASMR】Vol.{n}",
+    "睡不着的夜晚听{tags_ja}｜ASMR #{n}",
+]
 
 
 def _gen_title(job: Job, src: LiveSource, channel_id: int, short: bool = False) -> dict:
@@ -580,12 +586,14 @@ def _gen_title(job: Job, src: LiveSource, channel_id: int, short: bool = False) 
             return {"title": existing.title, "cover_text": job.output.get("cover_text") or "", "source": existing.source}
         tcfg = settings_store.get(db, "title")
         aicfg = settings_store.get(db, "ai_text")
+        lang = tcfg.get("language", "ja")
         if short:
             sh = settings_store.get(db, "shorts")
             tcfg = {**tcfg, "target_min": int(sh.get("title_target_min", 25)),
                     "target_max": int(sh.get("title_target_max", 60)), "min_len": 10,
                     "hard_limit": int(tcfg["hard_limit"]) - len(SHORTS_SUFFIX),
-                    "fallback_templates": sh.get("fallback_templates") or SHORTS_FALLBACK}
+                    "fallback_templates": sh.get("fallback_templates") or (
+                        SHORTS_FALLBACK_ZH if lang == "zh" else SHORTS_FALLBACK)}
             aicfg = {**aicfg, "prompt": sh.get("title_prompt") or aicfg["prompt"]}
         key = settings_store.get_secret(db, "ai_text_key")
         history = _title_history(db, channel_id, bool(tcfg.get("global_check")), int(tcfg.get("history_size", 100)))
@@ -648,7 +656,7 @@ def _gen_title(job: Job, src: LiveSource, channel_id: int, short: bool = False) 
         n = (db.scalar(select(func.count(TitleRecord.id)).where(TitleRecord.channel_id == channel_id)) or 0) + 1
         for k in range(50):
             t = T.fallback_title(tcfg.get("fallback_templates") or [], list(src.content_tags_ja or []),
-                                 list(src.content_tags_en or []), minutes, n + k, history, pol)
+                                 list(src.content_tags_en or []), minutes, n + k, history, pol, language=lang)
             if short and SHORTS_SUFFIX.strip().lower() not in t.lower():
                 t = t + SHORTS_SUFFIX
             if _claim_title(db, channel_id, job.id, t, "fallback"):
@@ -789,8 +797,11 @@ def handle_generating(job_id: int, hb) -> S.Outcome:
                                       tags="、".join(tags))
     except (KeyError, IndexError, ValueError):
         description = title_info["title"]
+    with session_scope() as db:
+        title_lang = settings_store.get(db, "title").get("language", "ja")
     meta = {"title": title_info["title"], "title_source": title_info["source"], "description": description,
-            "tags": tags, "category_id": ch.category_id or "22", "language": yt.get("default_language", "ja"),
+            "tags": tags, "category_id": ch.category_id or "22",
+            "language": "zh-Hans" if title_lang == "zh" else yt.get("default_language", "ja"),
             "made_for_kids": bool(yt.get("made_for_kids", False)), "thumbnail": None if is_short else thumb,
             "cover_text": title_info.get("cover_text", "")}
     _write_json_atomic(Path(job.work_dir) / "metadata.json", meta)
@@ -800,7 +811,9 @@ def handle_generating(job_id: int, hb) -> S.Outcome:
     return S.Outcome.advance(S.UPLOADING, f"标题（{title_info['source']}）" + (
                                  "已生成（Shorts 不需要封面）" if is_short else f"与封面（{thumb['method']}）已生成"),
                              metadata={"title": meta["title"], "title_source": meta["title_source"],
-                                       "thumbnail_method": thumb["method"]},
+                                       "thumbnail_method": thumb["method"],
+                                       # why the AI titles were turned down (shown when a template title was used)
+                                       "title_rejections": [r for r in title_info.get("report", []) if not r["ok"]][-10:]},
                              cover_text=title_info.get("cover_text", ""))
 
 

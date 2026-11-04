@@ -210,7 +210,8 @@ export function AISettings() {
   const [text, setText] = useState(null);
   const [img, setImg] = useState(null);
   const [title, setTitle] = useState(null);
-  useEffect(() => { if (st.data) { setText(st.data.settings.ai_text); setImg(st.data.settings.ai_image); setTitle(st.data.settings.title); } }, [st.data]);
+  const [shorts, setShorts] = useState(null);
+  useEffect(() => { if (st.data) { setText(st.data.settings.ai_text); setImg(st.data.settings.ai_image); setTitle(st.data.settings.title); setShorts(st.data.settings.shorts); } }, [st.data]);
   if (!text) return html`<div class="muted">加载中…</div>`;
   const secrets = st.data.secrets;
   return html`
@@ -222,21 +223,34 @@ export function AISettings() {
       <${ProviderCard} kind="image" cfg=${img} setCfg=${setImg} secrets=${secrets} onSave=${(next) => put('/settings/ai_image', next && next.base_url !== undefined ? next : img)} />
     </div>
     <div class="card"><h2>标题规则</h2>
+      <div class="notice info small" style="margin-bottom:10px">标题写成什么语言由上面的“标题提示词”（Shorts 由下面的“Shorts 标题提示词”）决定；这里的“标题主要语言”要和提示词一致：
+        它决定字数规则、AI 失败时用的内置备用标题的语言，以及告诉 YouTube 的视频语言。中文比日文短，选中文会把字数改成适合中文的范围。</div>
       <div class="fields-3">
+        <${Field} label="标题主要语言"><select value=${title.language || 'ja'} onChange=${(e) => setTitle({ ...title, language: e.target.value,
+          ...(e.target.value === 'zh' ? { target_min: 30, target_max: 60, min_len: 15 } : { target_min: 70, target_max: 95, min_len: 40 }) })}>
+          <option value="ja">日文</option><option value="zh">中文</option></select><//>
+        <${Field} label="最短（字符）" hint="短于这个的 AI 标题会被拒绝"><input type="number" value=${title.min_len} onInput=${(e) => setTitle({ ...title, min_len: +e.target.value })} /><//>
         <${Field} label="目标最短（字符）"><input type="number" value=${title.target_min} onInput=${(e) => setTitle({ ...title, target_min: +e.target.value })} /><//>
         <${Field} label="目标最长（字符）"><input type="number" value=${title.target_max} onInput=${(e) => setTitle({ ...title, target_max: +e.target.value })} /><//>
         <${Field} label="硬上限"><input type="number" value=${title.hard_limit} onInput=${(e) => setTitle({ ...title, hard_limit: +e.target.value })} /><//>
         <${Field} label="相似度阈值" hint="字符 n-gram 相似度，超过即视为重复"><input type="number" step="0.01" value=${title.similarity} onInput=${(e) => setTitle({ ...title, similarity: +e.target.value })} /><//>
         <${Field} label="最多重新生成次数"><input type="number" value=${title.max_regenerations} onInput=${(e) => setTitle({ ...title, max_regenerations: +e.target.value })} /><//>
-        <${Field} label="日文最低占比"><input type="number" step="0.05" value=${title.min_japanese_ratio} onInput=${(e) => setTitle({ ...title, min_japanese_ratio: +e.target.value })} /><//>
+        <${Field} label="中日文字符最低占比" hint="汉字和假名都算；英文太多的标题会被拒绝"><input type="number" step="0.05" value=${title.min_japanese_ratio} onInput=${(e) => setTitle({ ...title, min_japanese_ratio: +e.target.value })} /><//>
       </div>
       <div class="row" style="gap:24px;margin-bottom:12px">
         <${Switch} checked=${title.global_check} onChange=${(v) => setTitle({ ...title, global_check: v })} label="跨频道全局查重" />
         <${Switch} checked=${title.allow_no_talking_claim_when_qc_passes} onChange=${(v) => setTitle({ ...title, allow_no_talking_claim_when_qc_passes: v })} label="质检确认无讲话时允许使用「囁きなし / No Talking」" />
       </div>
-      <${Field} label="备用标题模板（每行一个）" hint="可用 {tags_ja} {tags_en} {minutes} {n}；留空使用内置模板">
+      <${Field} label="备用标题模板（每行一个）" hint="AI 不可用或标题都不合格时使用。可用 {tags_ja} {tags_en} {minutes} {n}；留空使用内置模板（按“标题主要语言”用日文或中文）">
         <textarea value=${(title.fallback_templates || []).join('\n')} onInput=${(e) => setTitle({ ...title, fallback_templates: e.target.value.split('\n').map((x) => x.trim()).filter(Boolean) })} /><//>
-      <${Btn} kind="primary" onClick=${async () => { await put('/settings/title', title); toast('已保存', 'ok'); }}>保存标题规则<//>
+      ${shorts && html`<h3 style="margin:16px 0 8px">Shorts 标题</h3>
+      <div class="fields-3">
+        <${Field} label="Shorts 目标最短（字符）"><input type="number" value=${shorts.title_target_min} onInput=${(e) => setShorts({ ...shorts, title_target_min: +e.target.value })} /><//>
+        <${Field} label="Shorts 目标最长（字符）"><input type="number" value=${shorts.title_target_max} onInput=${(e) => setShorts({ ...shorts, title_target_max: +e.target.value })} /><//>
+      </div>
+      <${Field} label="Shorts 标题提示词" hint="Shorts（短视频）用这个提示词生成标题，不用上面文字接口里的标题提示词。可用变量：{clip_seconds} {content_tags} {source_description} {target_min} {target_max} {hard_limit} {no_talking_note}">
+        <textarea style="min-height:110px" value=${shorts.title_prompt} onInput=${(e) => setShorts({ ...shorts, title_prompt: e.target.value })} /><//>`}
+      <${Btn} kind="primary" onClick=${async () => { await put('/settings/title', title); if (shorts) await put('/settings/shorts', shorts); toast('已保存', 'ok'); }}>保存标题规则<//>
     </div>
     <div class="card"><h2>调用记录<span class="spacer"></span>${reqs.data && html`<span class="muted small">近 24 小时：文字 $${(reqs.data.spend_24h.text || 0).toFixed(2)} · 图片 $${(reqs.data.spend_24h.image || 0).toFixed(2)}</span>`}</h2>
       ${!reqs.data ? '加载中…' : reqs.data.items.length === 0 ? html`<div class="empty">暂无调用</div>` : html`<div class="table-wrap"><table class="table small">
