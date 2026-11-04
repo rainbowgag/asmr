@@ -284,6 +284,41 @@ def job_thumbnail(jid: int, db: Session = Depends(get_db), u: User = Depends(cur
     return ranged_file(Path(j.work_dir) / "thumbnail.jpg", "image/jpeg")
 
 
+@router.post("/{jid}/thumbnail/resend")
+def resend_thumbnail(jid: int, db: Session = Depends(get_db), u: User = Depends(current_user)):
+    """Send the job's cover to its YouTube video again, e.g. after the channel was verified
+    (a new channel may not set custom thumbnails until then; the video went out without one)."""
+    from ..jobs.handlers import _yt_client
+    from ..youtube import client as Y
+    j = _get(db, jid)
+    pub = db.scalar(select(Publication).where(Publication.job_id == jid))
+    if pub is None or not pub.video_id:
+        raise APIError(409, "not_uploaded", "视频还没有上传到 YouTube")
+    meta_p = Path(j.work_dir) / "metadata.json" if j.work_dir else None
+    meta = json.loads(meta_p.read_text()) if meta_p and meta_p.exists() else {}
+    jpeg = Path((meta.get("thumbnail") or {}).get("path") or (Path(j.work_dir or "/nonexistent") / "thumbnail.jpg"))
+    if not jpeg.exists():
+        raise APIError(404, "no_thumbnail", "这个任务没有封面图（Shorts 不生成封面）")
+    ch = db.get(Channel, j.channel_id)
+    try:
+        client, _ = _yt_client(db, ch)
+        client.set_thumbnail(pub.video_id, jpeg)
+    except S.StageError as e:
+        raise APIError(409, e.code, e.message)
+    except Y.YouTubeError as e:
+        if e.kind == "auth" and e.status == 403:
+            raise APIError(403, "thumbnail_forbidden",
+                           "YouTube 仍不允许这个频道上传自定义封面：用频道的 Google 账号打开 https://www.youtube.com/verify "
+                           "完成手机验证（新频道可能还要等最多 24 小时）后再试")
+        raise APIError(502, "youtube_error", f"YouTube 返回错误：{e}")
+    pub.thumbnail_set = True
+    pub.remote_status = {k: v for k, v in (pub.remote_status or {}).items() if k != "thumbnail_error"}
+    alerts.resolve_alert(db, "job_failed", "channel", j.channel_id, note="已重新设置封面")
+    audit(db, u, "job", jid, "resend_thumbnail", {"video_id": pub.video_id})
+    db.commit()
+    return {"ok": True, "video_id": pub.video_id}
+
+
 @router.get("/{jid}/frames/{n}")
 def job_frame(jid: int, n: int, db: Session = Depends(get_db), u: User = Depends(current_user)):
     j = _get(db, jid)

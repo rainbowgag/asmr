@@ -1055,7 +1055,9 @@ def handle_processing(job_id: int, hb) -> S.Outcome:
                         alerts.raise_alert(db, "job_failed", "channel", job.channel_id,
                                            f"无法设置自定义封面（频道可能未开通该权限）：{e}",
                                            severity="warning", object_name=ch_name,
-                                           detail={"job_id": job_id, "action": "视频继续发布，使用 YouTube 自动封面"})
+                                           detail={"job_id": job_id, "action": "视频继续发布，使用 YouTube 自动封面。用频道的 Google 账号打开 "
+                                                                         "https://www.youtube.com/verify 完成手机验证后，在任务 #"
+                                                                         f"{job_id} 页面点“重新设置封面”"})
                 else:
                     raise
         v = client.video_status(video_id)

@@ -86,7 +86,10 @@ export function JobDetail({ id }) {
           <div>隐私</div><div>${pub.privacy || '—'}</div>
           <div>定时公开</div><div>${fmtTime(pub.publish_at)}</div>
           <div>公开于</div><div>${fmtTime(pub.published_at)}</div></div>
-          ${pub.video_id && j.stage !== 'PUBLISHED' && html`<div class="row" style="margin-top:8px"><${Btn} sm onClick=${() => retry('PROCESSING')}>重新检查平台状态 / 重新应用发布策略<//></div>`}`}
+          ${pub.video_id && j.stage !== 'PUBLISHED' && html`<div class="row" style="margin-top:8px"><${Btn} sm onClick=${() => retry('PROCESSING')}>重新检查平台状态 / 重新应用发布策略<//></div>`}
+          ${pub.video_id && j.has_thumbnail && html`<div class="row" style="margin-top:8px"><${Btn} sm kind=${pub.remote_status?.thumbnail_error ? 'primary' : ''}
+            onClick=${async () => { try { await post(`/jobs/${id}/thumbnail/resend`); toast('封面已重新设置到 YouTube', 'ok'); reload(); } catch (e) { toast(e.message, 'err'); } }}>重新设置封面<//>
+            <span class="muted small">把上面这张封面再发到 YouTube（例如频道完成手机验证后）</span></div>`}`}
       </div>
     </div>
     <div class="grid g2">

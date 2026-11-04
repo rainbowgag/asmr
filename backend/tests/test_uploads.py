@@ -700,3 +700,48 @@ def test_ark_seedream_adapter(tmp_path, monkeypatch):
     assert b["watermark"] is False and "sequential_image_generation" not in b
     assert [u.split(",")[0] for u in b["image"]] == ["data:image/png;base64", "data:image/jpeg;base64"]
     assert base64.b64decode(b["image"][0].split(",", 1)[1]) == png
+
+
+def test_resend_thumbnail(up_world, client, monkeypatch, tmp_path):
+    """3.flysub: the channel was not yet allowed custom thumbnails, so the video went out with
+    YouTube's own; after verifying the channel the stored cover can be sent again."""
+    from PIL import Image
+    from app.db import session_scope
+    from app.jobs import handlers as H
+    from app.jobs import uploads as U
+    from app.models import Job, Publication
+    from app.youtube.client import YouTubeError
+    wd = tmp_path / "job_thumb"
+    wd.mkdir()
+    Image.new("RGB", (1280, 720), (5, 6, 7)).save(wd / "thumbnail.jpg")
+    with session_scope() as db:
+        src = U.upload_source(db)
+        j = Job(source_id=src.id, channel_id=up_world["channel"], kind="upload", stage="PUBLISHED", config_snapshot={},
+                output={}, priority=80, work_dir=str(wd))
+        db.add(j)
+        db.flush()
+        db.add(Publication(job_id=j.id, channel_id=up_world["channel"], publication_key=f"k{j.id}", file_path="x",
+                           file_sha256="0" * 64, file_size=1, metadata_json={}, video_id="vidT", thumbnail_set=True,
+                           remote_status={"thumbnail_error": "permissions"}, status="published"))
+        jid = j.id
+    calls = []
+
+    class YT:
+        allowed = False
+
+        def set_thumbnail(self, vid, path):
+            calls.append((vid, Path(path).name))
+            if not self.allowed:
+                raise YouTubeError("auth", "The authenticated user doesn't have permissions", False, 403)
+            return {}
+    yt = YT()
+    monkeypatch.setattr(H, "_yt_client", lambda db, ch: (yt, {}))
+    r = client.post(f"/api/v1/jobs/{jid}/thumbnail/resend")
+    assert r.status_code == 403 and "youtube.com/verify" in r.text
+    yt.allowed = True
+    r = client.post(f"/api/v1/jobs/{jid}/thumbnail/resend")
+    assert r.status_code == 200, r.text
+    assert calls == [("vidT", "thumbnail.jpg")] * 2
+    with session_scope() as db:
+        p = db.scalar(select(Publication).where(Publication.job_id == jid))
+        assert p.thumbnail_set and "thumbnail_error" not in p.remote_status
