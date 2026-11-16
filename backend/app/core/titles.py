@@ -56,23 +56,25 @@ def similarity(a: str, b: str, n: int = 3) -> float:
     return len(ga & gb) / len(ga | gb)
 
 
-def _is_japanese(ch: str) -> bool:
+def _is_kana(ch: str) -> bool:
     o = ord(ch)
-    return (0x3040 <= o <= 0x30FF) or (0x4E00 <= o <= 0x9FFF) or (0x3400 <= o <= 0x4DBF) \
-        or (0xFF66 <= o <= 0xFF9F) or ch in "ー々〆"
+    return (0x3040 <= o <= 0x30FF and ch not in "・ー") or (0xFF66 <= o <= 0xFF9D)
 
 
-def _is_latin(ch: str) -> bool:
-    return ch.isascii() and ch.isalpha()
+def _is_han(ch: str) -> bool:
+    o = ord(ch)
+    return (0x4E00 <= o <= 0x9FFF) or (0x3400 <= o <= 0x4DBF)
 
 
-def japanese_ratio(title: str) -> float:
-    t = unicodedata.normalize("NFKC", title)
-    jp = sum(1 for c in t if _is_japanese(c))
-    lat = sum(1 for c in t if _is_latin(c))
-    if jp + lat == 0:
-        return 0.0
-    return jp / (jp + lat)
+def detect_language(text: str) -> str | None:
+    """The language a title is written in: any kana -> "ja", Chinese characters only -> "zh",
+    neither -> None.  The title language itself is decided by the title prompt."""
+    t = unicodedata.normalize("NFKC", text or "")
+    if any(_is_kana(c) for c in t):
+        return "ja"
+    if any(_is_han(c) for c in t):
+        return "zh"
+    return None
 
 
 @dataclass
@@ -81,7 +83,6 @@ class TitlePolicy:
     target_min: int = 70
     target_max: int = 95
     hard_limit: int = HARD_LIMIT
-    min_japanese_ratio: float = 0.5
     similarity_threshold: float = 0.85
     no_talking_verified: bool = False
     content_tags: list[str] = field(default_factory=list)
@@ -113,8 +114,6 @@ def check_title(title: str, history: list[str], policy: TitlePolicy) -> TitleChe
         reasons.append(f"too_long:{n}")
     if n < policy.min_len:
         reasons.append(f"too_short:{n}")
-    if japanese_ratio(title) < policy.min_japanese_ratio:
-        reasons.append("not_japanese_primary")
     if _has(MEDICAL_TERMS, norm):
         reasons.append("medical_claim")
     tags_norm = " ".join(normalize(t) for t in policy.content_tags)
@@ -170,7 +169,7 @@ DEFAULT_FALLBACK_TEMPLATES = [
 ]
 
 
-# used when the title language (settings "title.language") is Chinese
+# used when the channel's recent titles are Chinese (the prompt asks for Chinese titles)
 DEFAULT_FALLBACK_TEMPLATES_ZH = [
     "【ASMR】{tags_ja}陪你放松{minutes}分钟｜睡前助眠·学习工作背景音 No.{n} {tags_en} ASMR",
     "沉浸在{tags_ja}的声音里{minutes}分钟｜安静放松的睡前时光【ASMR】#{n} {tags_en}",

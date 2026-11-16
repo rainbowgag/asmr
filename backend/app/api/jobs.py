@@ -248,7 +248,7 @@ def override_title(jid: int, body: OverrideIn, db: Session = Depends(get_db), u:
         raise APIError(409, "already_uploading", "上传已开始，请在 YouTube Studio 修改标题")
     hist = [t for t in db.scalars(select(TitleRecord.title).where(TitleRecord.channel_id == j.channel_id,
                                                                   TitleRecord.job_id != jid))]
-    pol = T.TitlePolicy(min_len=1, min_japanese_ratio=0.0, similarity_threshold=1.01)
+    pol = T.TitlePolicy(min_len=1, similarity_threshold=1.01)
     chk = T.check_title(body.title, hist, pol)
     bad = [r for r in chk.reasons if r in ("duplicate", "forbidden_char", "control_char") or r.startswith("too_long")]
     if bad:

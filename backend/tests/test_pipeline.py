@@ -78,7 +78,7 @@ def _fake_chat(cfg, key, system, user):
     return AIResult(data={"candidates": [
         {"title": f"【ASMR】木のタッピング音でゆったり{n}本目｜作業用や睡眠用のBGMにどうぞ 心地よい音に包まれる夜 wood tapping",
          "short_cover_text_ja": "木のタッピング", "used_tags": ["タッピング"]},
-        {"title": "Wood tapping sounds for sleep and study relaxing english only title here",
+        {"title": "Wood tapping ASMR",          # too short: rejected (the language itself is never checked)
          "short_cover_text_ja": "x", "used_tags": []},
     ]}, request_id="req-1", latency_ms=5)
 
@@ -266,6 +266,7 @@ def test_full_pipeline(world, monkeypatch):
         t = db.scalars(select(TitleRecord)).one()
         assert t.source == "ai" and "タッピング" in t.title
         meta = json.loads((Path(job.work_dir) / "metadata.json").read_text())
+        assert meta["language"] == "ja"                # detected from the Japanese title
         assert meta["thumbnail"]["method"] == "ai"
         # the cover prompt is exactly the user's prompt: nothing internal is appended
         assert SEEN_IMAGE_PROMPTS and all("重要：画面里" not in p for p in SEEN_IMAGE_PROMPTS)

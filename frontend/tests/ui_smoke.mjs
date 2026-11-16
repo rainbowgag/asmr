@@ -113,7 +113,7 @@ const settings = {
     retry: { max_attempts: 5, base_s: 30, max_backoff_s: 1800 },
     ai_text: { enabled: true, base_url: 'https://m.yaml.uk/v1', model: 'gpt-4o-mini', timeout_s: 60, daily_budget_usd: 2, daily_max_calls: 50, cost_per_call_usd: 0.01, prompt: 'p', prompt_version: 'v1' },
     ai_image: { enabled: true, adapter: 'openai_edit', base_url: 'https://m.yaml.uk/v1', model: 'gpt-image-1', size: '1536x1024', quality: 'medium', timeout_s: 180, daily_budget_usd: 3, daily_max_calls: 20, cost_per_call_usd: 0.07, prompt: 'p', prompt_version: 'v1' },
-    title: { target_min: 70, target_max: 95, hard_limit: 100, similarity: 0.85, max_regenerations: 3, min_japanese_ratio: 0.5, global_check: false, allow_no_talking_claim_when_qc_passes: true, fallback_templates: [] },
+    title: { target_min: 70, target_max: 95, hard_limit: 100, similarity: 0.85, max_regenerations: 3, global_check: false, allow_no_talking_claim_when_qc_passes: true, fallback_templates: [] },
     mail: { enabled: false, recipients: [] },
     notify: { cooldown_min: 30, reminder_hours: 6, webhook_url: '', record_fail_threshold: 3 },
   },

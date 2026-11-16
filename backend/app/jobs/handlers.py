@@ -614,7 +614,11 @@ def _gen_title(job: Job, src: LiveSource, channel_id: int, short: bool = False) 
             return {"title": existing.title, "cover_text": job.output.get("cover_text") or "", "source": existing.source}
         tcfg = settings_store.get(db, "title")
         aicfg = settings_store.get(db, "ai_text")
-        lang = tcfg.get("language", "ja")
+        # the title prompt decides the language; the built-in fallback follows this channel's
+        # latest title (Japanese when there is none yet)
+        last = db.scalar(select(TitleRecord.title).where(TitleRecord.channel_id == channel_id)
+                         .order_by(TitleRecord.id.desc()).limit(1))
+        lang = T.detect_language(last or "") or "ja"
         if short:
             sh = settings_store.get(db, "shorts")
             tcfg = {**tcfg, "target_min": int(sh.get("title_target_min", 25)),
@@ -630,7 +634,6 @@ def _gen_title(job: Job, src: LiveSource, channel_id: int, short: bool = False) 
     minutes = round((qc.get("duration_us") or job.output["plan"]["total_us"]) / US / 60)
     pol = T.TitlePolicy(min_len=int(tcfg.get("min_len", 40)), target_min=int(tcfg["target_min"]),
                         target_max=int(tcfg["target_max"]), hard_limit=int(tcfg["hard_limit"]),
-                        min_japanese_ratio=float(tcfg.get("min_japanese_ratio", 0.5)),
                         similarity_threshold=float(tcfg["similarity"]),
                         no_talking_verified=bool(qc.get("no_talking_verified")) and
                         bool(tcfg.get("allow_no_talking_claim_when_qc_passes", True)),
@@ -825,11 +828,11 @@ def handle_generating(job_id: int, hb) -> S.Outcome:
                                       tags="、".join(tags))
     except (KeyError, IndexError, ValueError):
         description = title_info["title"]
-    with session_scope() as db:
-        title_lang = settings_store.get(db, "title").get("language", "ja")
+    # the video language tells YouTube what the title is written in
+    title_lang = T.detect_language(title_info["title"])
     meta = {"title": title_info["title"], "title_source": title_info["source"], "description": description,
             "tags": tags, "category_id": ch.category_id or "22",
-            "language": "zh-Hans" if title_lang == "zh" else yt.get("default_language", "ja"),
+            "language": {"ja": "ja", "zh": "zh-Hans"}.get(title_lang) or yt.get("default_language", "ja"),
             "made_for_kids": bool(yt.get("made_for_kids", False)), "thumbnail": None if is_short else thumb,
             "cover_text": title_info.get("cover_text", "")}
     _write_json_atomic(Path(job.work_dir) / "metadata.json", meta)

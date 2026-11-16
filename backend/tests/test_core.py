@@ -154,9 +154,12 @@ def test_medical_and_unverified_claims():
     assert "unverified_claim:no_talking" not in r3.reasons
 
 
-def test_english_primary_rejected():
-    r = t.check_title("Relaxing wood tapping sounds for deep sleep and study, sixty minutes long ASMR", [], POL)
-    assert "not_japanese_primary" in r.reasons
+def test_any_language_allowed_prompt_decides():
+    """The title prompt decides the language: English or Chinese titles are not rejected for it."""
+    assert t.check_title("Relaxing wood tapping sounds for deep sleep and study, sixty minutes long ASMR", [], POL).ok
+    assert t.detect_language(GOOD) == "ja"
+    assert t.detect_language("沉浸在哄睡助眠的声音里｜安静放松的睡前时光 ASMR") == "zh"
+    assert t.detect_language("Relaxing tapping ASMR・60 min") is None
 
 
 def test_length_and_chars():
@@ -180,7 +183,7 @@ def test_fallback_follows_title_language():
     kana = lambda s: any(0x3040 <= ord(c) <= 0x30FF for c in s)   # noqa: E731
     assert not kana(zh) and "哄睡·助眠" in zh and "19" in zh
     assert kana(ja)
-    # a Chinese title passes the CJK-ratio rule; with Chinese-sized lengths a 20-character title is fine
+    # with Chinese-sized lengths a 20-character Chinese title is fine
     zh_pol = t.TitlePolicy(min_len=15, target_min=30, target_max=60)
     assert t.check_title("沉浸在哄睡助眠的声音里｜安静放松的睡前时光", [], zh_pol).ok
     assert "too_short:21" in t.check_title("沉浸在哄睡助眠的声音里｜安静放松的睡前时光", [], POL).reasons

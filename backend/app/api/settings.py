@@ -108,8 +108,6 @@ def _validate(key: str, v: dict) -> None:
         if v.get("contact_email") and not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", v["contact_email"]):
             raise APIError(422, "invalid", f"联系邮箱格式不正确：{v['contact_email']}")
     elif key == "title":
-        if v.get("language") not in (None, "ja", "zh"):
-            raise APIError(422, "invalid", "标题语言只能是 ja 或 zh")
         rng("min_len", 1, 100)
         rng("hard_limit", 20, 100)
         rng("similarity", 0.5, 1.0)
