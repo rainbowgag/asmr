@@ -309,8 +309,12 @@ def apply_default_intro(db: Session, sess_id: int, duration_us: int | None) -> N
     db.flush()
 
 
+NOT_UPLOADED = {S.WAITING_MATERIAL, S.PLANNED, S.RENDERING, S.QC, S.GENERATING, S.UPLOADING}
+
+
 def auto_publish(db: Session) -> list[str]:
-    """Queue today's share of unpublished library videos (uploads.auto_publish).
+    """Queue today's share of unpublished library videos (uploads.auto_publish), but never
+    more than per_day automatic videos waiting to be uploaded at a time.
     Returns a note per video that could not be queued."""
     cfg = settings_store.get(db, "uploads")
     per_day = max(1, int(cfg.get("per_day", 1)))
@@ -319,10 +323,14 @@ def auto_publish(db: Session) -> list[str]:
     from ..config import get_settings
     tz = ZoneInfo(get_settings().timezone)
     day0 = datetime.now(tz).replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc)
-    # videos published by hand today do not use up the automatic share
-    queued_today = sum(1 for jobs in item_jobs(db).values() for j in jobs
-                       if j.created_at >= day0 and j.hold != S.CANCELED and not S.is_manual(j))
-    want = per_day - queued_today
+    # videos published by hand do not use up the automatic share
+    auto_jobs = [j for jobs in item_jobs(db).values() for j in jobs if not S.is_manual(j)]
+    queued_today = sum(1 for j in auto_jobs if j.created_at >= day0 and j.hold != S.CANCELED)
+    # automatic videos still waiting to be uploaded (from today or earlier days): only top the
+    # queue up to per_day, so a day that could not upload does not leave a backlog for good.
+    # Blocked / failed jobs are not counted: they wait for a human and raise an alert.
+    pending = sum(1 for j in auto_jobs if j.stage in NOT_UPLOADED and j.hold in (None, S.RETRY_WAIT))
+    want = per_day - max(queued_today, pending)
     if want <= 0:
         return []
     src = upload_source_id(db)

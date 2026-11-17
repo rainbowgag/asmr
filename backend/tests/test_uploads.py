@@ -576,7 +576,8 @@ def test_trim_intro_and_auto_publish(up_world, client, tmp_path):
 
 def test_manual_publish_outside_daily_limit(up_world, client, tmp_path):
     """Videos published by hand ("发布所选") do not use up the automatic daily share, and the two
-    are counted separately when picking publish days."""
+    are counted separately when picking publish days.  Auto-publish only tops the queue up to
+    per_day, so a day that could not upload leaves no lasting backlog."""
     from datetime import timedelta
     from app import settings_store
     from app.db import session_scope, utcnow
@@ -588,7 +589,7 @@ def test_manual_publish_outside_daily_limit(up_world, client, tmp_path):
     from app.services import scheduler
     sids = []
     with session_scope() as db:
-        for n in range(2):
+        for n in range(3):
             clip = make_broadcast(tmp_path / f"m{n}.ts", 12, speech_at=[])
             sids.append(U.add_library_item(db, clip, ffprobe(clip).duration_us, f"m{n}.ts").id)
     _run_media()
@@ -611,6 +612,7 @@ def test_manual_publish_outside_daily_limit(up_world, client, tmp_path):
             auto = db.scalars(select(Job).where(Job.kind == "upload", Job.hold.is_(None),
                                                 Job.id != manual_id)).one()
             assert not S.is_manual(auto) and S.is_manual(db.get(Job, manual_id))
+            auto_id = auto.id
             # publish days: a scheduled manual video does not fill the automatic day, and vice versa
             ch = db.get(Channel, up_world["channel"])
             before_m = sum(H._taken_days(db, ch, "upload", manual=True).values())
@@ -623,6 +625,14 @@ def test_manual_publish_outside_daily_limit(up_world, client, tmp_path):
             assert sum(H._taken_days(db, ch, "upload", manual=True).values()) == before_m + 1
             assert sum(H._taken_days(db, ch, "upload", manual=False).values()) == before_a
             db.rollback()
+        # next day, yesterday's automatic video is still waiting to upload: no new one (no backlog)
+        with session_scope() as db:
+            db.get(Job, auto_id).created_at = utcnow() - timedelta(days=1)
+        assert scheduler.create_library_publish_jobs() == 0
+        # once it is uploaded, the next one is queued
+        with session_scope() as db:
+            db.get(Job, auto_id).stage = S.PUBLISHED
+        assert scheduler.create_library_publish_jobs() == 1
     finally:
         with session_scope() as db:
             settings_store.put(db, "auto_run", False)
