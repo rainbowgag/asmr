@@ -61,6 +61,7 @@ function BrandCard({ b, onSaved, copy }) {
     <div class="kv" style="margin-bottom:12px">
       ${row('应用首页', b.urls.home)}${row('应用隐私权政策链接', b.urls.privacy)}${row('应用服务条款链接', b.urls.terms)}
       ${row('已获授权的网域', b.authorized_domain)}
+      ${row('域名所属验证（Search Console，选“网域”填上面的主域名）', 'https://search.google.com/search-console/welcome')}
       <div>用户支持 / 开发者联系邮箱</div><div>${b.contact_email ? html`<code>${b.contact_email}</code>` : html`<span class="badge b-warn">未设置</span> <span class="small muted">请在下面填写，隐私政策页面会显示</span>`}</div>
     </div>
     ${!open ? html`<${Btn} sm onClick=${() => setOpen(true)}>修改页面上的应用名称 / 运营者 / 联系邮箱<//>` : html`

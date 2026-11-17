@@ -121,8 +121,8 @@ https://www.googleapis.com/auth/youtube</pre></li>
 <div class="step">
 <p class="warn">不做这一步，品牌验证会失败，提示<b>“您的首页网址 …/home 对应的网站未注册到您的名下”</b>。Google 要确认首页所在的网站属于你，和页面能不能打开无关。</p>
 <ol>
-  <li>用<b>和 Google Cloud 项目同一个 Google 账号</b>（项目的所有者或编辑者）打开 <a href="https://search.google.com/search-console" target="_blank" rel="noopener">Google Search Console</a>。</li>
-  <li><span class="ui">添加资源</span> → 选左边的 <b>网域</b>（Domain）→ 填<b>主域名</b>（如 <code>yaml.uk</code>，不要填 <code>na.yaml.uk</code>，主域名会同时覆盖所有子域名）→ 继续。</li>
+  <li>用<b>和 Google Cloud 项目同一个 Google 账号</b>（项目的所有者或编辑者）打开域名所属验证页面：<a href="https://search.google.com/search-console/welcome" target="_blank" rel="noopener">https://search.google.com/search-console/welcome</a>（面板“频道 → Google 品牌塑造”里也有这个链接，可一键打开）。</li>
+  <li>页面上有两种资源类型，选左边的 <b>网域</b>（Domain）→ 填<b>主域名</b>（如 <code>yaml.uk</code>，不要填 <code>na.yaml.uk</code>，也不要带 <code>https://</code>；主域名会同时覆盖所有子域名）→ <span class="ui">继续</span>。以前用过 Search Console 的账号会直接进入后台，这时点左上角资源下拉框 → <span class="ui">添加资源</span>，出现同样的选择。</li>
   <li><b>域名在 Cloudflare（最简单）</b>：弹窗会认出 Cloudflare，点 <span class="ui">开始验证</span>（Start verification）→ 登录 Cloudflare → <span class="ui">授权</span>，Cloudflare 自动添加记录，回到 Search Console 显示“已验证所有权”即可，不用手动复制。</li>
   <li><b>手动方式</b>（其他 DNS 服务商，或自动验证失败时）：复制显示的 TXT 记录（<code>google-site-verification=…</code>）→ 到 DNS 服务商添加记录：类型 <code>TXT</code>，名称 <code>@</code>，内容粘贴刚才的值 → 保存 → 回到 Search Console 点 <span class="ui">验证</span>。DNS 生效通常几分钟，最长几小时，失败就稍后再点。</li>
   <li>验证成功后 TXT 记录不要删除。然后<b>等 24 小时</b>再去 8.3 申请（重新）验证品牌，Google 的系统需要时间同步。</li>
@@ -154,7 +154,7 @@ youtube: After upload, the app sets the video's thumbnail (thumbnails.set), upda
   <tr><th style="width:34%">提示</th><th>原因和解决办法</th></tr>
   <tr><td><code>redirect_uri_mismatch</code></td><td>第 6 步的重定向 URI 和面板显示的不一致。到客户端设置里改成一模一样（注意 https、端口、末尾斜杠），保存后等几分钟再试。</td></tr>
   <tr><td><code>access_denied</code> / “此应用未经验证，只能由开发者批准的测试人员访问”</td><td>应用还在测试状态，而登录的账号不是测试用户。按第 5 步添加测试用户，或发布应用。</td></tr>
-  <tr><td>品牌验证失败：“您的首页网址 … 对应的网站未注册到您的名下”</td><td>主域名还没在 Search Console 验证所有权，或者是用另一个 Google 账号验证的。按 <a href="#brand">第 8.2 步</a> 用 Cloud 项目所有者的账号验证主域名（网域类型），等 24 小时后在验证中心选“我已解决相关问题”重新申请。</td></tr>
+  <tr><td>品牌验证失败：“您的首页网址 … 对应的网站未注册到您的名下”</td><td>主域名还没在 Search Console 验证所有权，或者是用另一个 Google 账号验证的。按 <a href="#brand">第 8.2 步</a> 在 <a href="https://search.google.com/search-console/welcome" target="_blank" rel="noopener">Search Console</a> 用 Cloud 项目所有者的账号验证主域名（网域类型），等 24 小时后在验证中心选“我已解决相关问题”重新申请。</td></tr>
   <tr><td>“Google 尚未验证此应用”</td><td>正常现象。点“高级” → “转至 ……（不安全）”。这是你自己的应用，只给自己用。</td></tr>
   <tr><td>每隔 7 天提示频道授权失效</td><td>应用仍是测试状态。按第 5 步发布应用，然后重新授权一次。</td></tr>
   <tr><td>上传成功但视频一直是“私享”，无法公开</td><td>Google 规定 2020 年 7 月 28 日之后创建、且未通过审核的 API 项目，上传的视频会被锁定为私享。需要提交 <a href="https://support.google.com/youtube/contact/yt_api_form" target="_blank" rel="noopener">YouTube API 合规审核表</a>，通过后面板会自动公开/定时公开。审核前可在 YouTube Studio 手动公开。</td></tr>
