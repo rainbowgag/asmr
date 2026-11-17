@@ -239,6 +239,7 @@ def test_upload_api(up_world, client, tmp_path):
     with session_scope() as db:
         snap = db.get(Job, res[sid]["job_id"]).config_snapshot["upload"]
         assert snap["title"] == "夜のタッピング" and snap["privacy"] == "private" and snap["per_day"] == 3
+        assert db.get(Job, res[sid]["job_id"]).config_snapshot["manual"] is True     # clicked by hand
     again = client.post("/api/v1/uploads/publish", json={**body, "channel_id": up_world["channel"]}).json()
     assert again["queued"] == 0                       # already queued
     item = next(i for i in again["items"] if i["id"] == sid)
@@ -571,6 +572,65 @@ def test_trim_intro_and_auto_publish(up_world, client, tmp_path):
         with session_scope() as db:
             settings_store.put(db, "auto_run", False)
             settings_store.replace(db, "uploads", {"auto_publish": False, "per_day": 2})
+
+
+def test_manual_publish_outside_daily_limit(up_world, client, tmp_path):
+    """Videos published by hand ("发布所选") do not use up the automatic daily share, and the two
+    are counted separately when picking publish days."""
+    from datetime import timedelta
+    from app import settings_store
+    from app.db import session_scope, utcnow
+    from app.jobs import handlers as H
+    from app.jobs import states as S
+    from app.jobs import uploads as U
+    from app.media.ffmpeg import ffprobe
+    from app.models import Channel, Job, Publication, RangeReservation
+    from app.services import scheduler
+    sids = []
+    with session_scope() as db:
+        for n in range(2):
+            clip = make_broadcast(tmp_path / f"m{n}.ts", 12, speech_at=[])
+            sids.append(U.add_library_item(db, clip, ffprobe(clip).duration_us, f"m{n}.ts").id)
+    _run_media()
+    with session_scope() as db:
+        settings_store.put(db, "auto_run", True)
+        settings_store.replace(db, "uploads", {"auto_publish": True, "per_day": 1, "channel_id": up_world["channel"],
+                                               "template_mode": "none", "remove_speech": False, "privacy": "scheduled"})
+        for j in db.scalars(select(Job).where(Job.kind == "upload")):
+            j.hold = S.CANCELED                      # start from an empty queue today (also failed ones)
+            for rr in db.scalars(select(RangeReservation).where(RangeReservation.job_id == j.id)):
+                rr.state = "released"
+    try:
+        r = client.post("/api/v1/uploads/publish", json={"ids": [sids[0]], "channel_id": up_world["channel"],
+                                                          "privacy": "scheduled", "per_day": 1})
+        manual_id = r.json()["results"][0]["job_id"]
+        # the hand-published video does not take today's automatic slot
+        assert scheduler.create_library_publish_jobs() == 1
+        assert scheduler.create_library_publish_jobs() == 0           # per_day=1 automatic
+        with session_scope() as db:
+            auto = db.scalars(select(Job).where(Job.kind == "upload", Job.hold.is_(None),
+                                                Job.id != manual_id)).one()
+            assert not S.is_manual(auto) and S.is_manual(db.get(Job, manual_id))
+            # publish days: a scheduled manual video does not fill the automatic day, and vice versa
+            ch = db.get(Channel, up_world["channel"])
+            before_m = sum(H._taken_days(db, ch, "upload", manual=True).values())
+            before_a = sum(H._taken_days(db, ch, "upload", manual=False).values())   # earlier tests' videos
+            when = utcnow() + timedelta(days=3)
+            db.add(Publication(job_id=manual_id, channel_id=ch.id, publication_key=f"m-{manual_id}",
+                               file_path="/x", file_sha256="0" * 64, file_size=1, metadata_json={},
+                               status="scheduled", privacy_applied="scheduled", publish_at=when))
+            db.flush()
+            assert sum(H._taken_days(db, ch, "upload", manual=True).values()) == before_m + 1
+            assert sum(H._taken_days(db, ch, "upload", manual=False).values()) == before_a
+            db.rollback()
+    finally:
+        with session_scope() as db:
+            settings_store.put(db, "auto_run", False)
+            settings_store.replace(db, "uploads", {"auto_publish": False, "per_day": 2})
+            for j in db.scalars(select(Job).where(Job.kind == "upload", Job.hold.is_(None))):
+                j.hold = S.CANCELED
+                for rr in db.scalars(select(RangeReservation).where(RangeReservation.job_id == j.id)):
+                    rr.state = "released"
 
 
 def test_image_edit_sends_screenshot_and_reference(tmp_path, monkeypatch):

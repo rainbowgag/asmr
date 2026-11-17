@@ -180,6 +180,7 @@ def publish_item(db: Session, sess: RecordingSession, opts: dict) -> Job:
     title = Path(sess.title or "").stem if opts.get("title_mode") == "filename" else (opts.get("title") or "")
     snap = {k: all_settings[k] for k in ("pipeline", "encode", "qc", "vad", "title")}
     snap["source"] = {"content_tags_ja": src.content_tags_ja, "content_tags_en": src.content_tags_en}
+    snap["manual"] = bool(opts.get("manual"))   # "发布所选": outside the automatic daily limit
     snap["upload"] = {"session_id": sess.id, "filename": sess.title, "title": title.strip()[:100],
                       "title_mode": opts.get("title_mode") or cfg.get("title_mode", "ai"),
                       "use_template": use_template, "template_mode": mode, "remove_speech": remove_speech,
@@ -318,8 +319,9 @@ def auto_publish(db: Session) -> list[str]:
     from ..config import get_settings
     tz = ZoneInfo(get_settings().timezone)
     day0 = datetime.now(tz).replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc)
+    # videos published by hand today do not use up the automatic share
     queued_today = sum(1 for jobs in item_jobs(db).values() for j in jobs
-                       if j.created_at >= day0 and j.hold != S.CANCELED)
+                       if j.created_at >= day0 and j.hold != S.CANCELED and not S.is_manual(j))
     want = per_day - queued_today
     if want <= 0:
         return []

@@ -217,7 +217,7 @@ function PublishDialog({ data, ids, onClose, onDone }) {
         <div class="row" style="gap:16px;flex-wrap:wrap">${Object.entries(PRIVACY).map(([k, l]) => html`<label class="row" style="gap:6px">
           <input type="radio" name="privacy" checked=${o.privacy === k} onChange=${() => set('privacy', k)} />${l}</label>`)}</div><//>
       <div class="fields-2">
-        <${Field} label="每天发布几个" hint="每天最多上传这么多个，其余顺延到第二天">
+        <${Field} label="每天发布几个" hint="手动发布的视频每天最多上传这么多个，其余顺延到第二天；不占“自动发布素材库”的每日名额">
           <input type="number" min="1" max="20" value=${o.per_day} onInput=${(e) => set('per_day', e.target.value)} /><//>
         ${o.privacy === 'scheduled' && html`<${Field} label="每天发布时间" hint="例如 12:00、20:00；按顺序排到这些时间点">
           <${TagInput} value=${o.publish_slots} onChange=${(x) => set('publish_slots', x)} placeholder="HH:MM 回车" /><//>`}
@@ -427,13 +427,13 @@ function SettingsCard({ data, onSaved }) {
   return html`<div class="card"><h2>素材库设置 ${dirty && html`<span class="badge b-warn">未保存</span>`}</h2>
     <div class="notice ${v.auto_publish ? 'ok' : 'info'}" style="display:flex;gap:12px;align-items:center">
       <${Switch} checked=${v.auto_publish} onChange=${(x) => set('auto_publish', x)} label="自动发布素材库" />
-      <span class="small">${v.auto_publish ? `每天自动把 ${v.per_day} 个还没发布的视频（按上传先后）加入发布队列，用下面的默认设置发布。` : '关闭时，素材库里的视频只有点“发布所选”才会发布。'}${v.auto_publish && !data.auto_run ? ' 需要仪表盘的“自动运行”已打开。' : ''}</span></div>
+      <span class="small">${v.auto_publish ? `每天自动把 ${v.per_day} 个还没发布的视频（按上传先后）加入发布队列，用下面的默认设置发布；手动点“发布所选”的视频不占这个名额。` :'关闭时，素材库里的视频只有点“发布所选”才会发布。'}${v.auto_publish && !data.auto_run ? ' 需要仪表盘的“自动运行”已打开。' : ''}</span></div>
     <${Field} label="默认模板" hint=${data.templates.length ? '没有单独设置模板的视频，发布时用这个模板（也可以在“模板编辑器”列表里设置）' : '还没有模板：在素材库点“做模板”新建一个'}>
       <select value=${v.template_id || ''} onChange=${(e) => set('template_id', e.target.value)} style="max-width:320px">
         <option value="">— 不设置 —</option>
         ${data.templates.map((x) => html`<option value=${x.id}>${x.name}${x.width ? `（${x.width}×${x.height}）` : ''}</option>`)}</select><//>
     <div class="fields-3">
-      <${Field} label="每天发布几条" hint="本地视频每天最多上传这么多条，其余顺延到第二天">
+      <${Field} label="每天发布几条" hint="自动发布的本地视频每天最多上传这么多条，其余顺延到第二天；手动点“发布所选”的不算在内">
         <input type="number" min="1" max="20" value=${v.per_day} onInput=${(e) => set('per_day', e.target.value)} /><//>
       <${Field} label="每天发布时间" hint="定时公开时按这些时间点排期"><${TagInput} value=${v.publish_slots} onChange=${(x) => set('publish_slots', x)} placeholder="HH:MM 回车" /><//>
       <${Field} label="发布方式"><select value=${v.privacy} onChange=${(e) => set('privacy', e.target.value)}>

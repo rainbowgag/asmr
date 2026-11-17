@@ -203,16 +203,18 @@ def handle_waiting_material(job_id: int, hb) -> S.Outcome:
             return _plan_upload(db, job, snap)
         # long videos: at most channel.daily_limit are made per local day; once made,
         # they are published right away (no upload queue)
+        # (a job created by hand is neither limited nor counted)
         ch = db.get(Channel, job.channel_id) if job.channel_id else None
-        if ch is not None:
+        if ch is not None and not S.is_manual(job):
             tz = ZoneInfo(ch.timezone or "Asia/Shanghai")
             now_l = datetime.now(tz)
             day0 = now_l.replace(hour=0, minute=0, second=0, microsecond=0)
-            made = db.scalar(select(func.count(func.distinct(JobStep.job_id))).join(Job, Job.id == JobStep.job_id).where(
+            ids = list(db.scalars(select(JobStep.job_id).join(Job, Job.id == JobStep.job_id).where(
                 Job.kind == "long", Job.channel_id == ch.id, Job.id != job.id,
                 (Job.hold.is_(None)) | (Job.hold.not_in([S.CANCELED, S.FAILED])),
                 JobStep.stage == S.WAITING_MATERIAL, JobStep.status == "ok",
-                JobStep.finished_at >= day0.astimezone(timezone.utc))) or 0
+                JobStep.finished_at >= day0.astimezone(timezone.utc)).distinct()))
+            made = sum(1 for j in db.scalars(select(Job).where(Job.id.in_(ids))) if not S.is_manual(j)) if ids else 0
             cap = max(1, int(ch.daily_limit or 1))
             if made >= cap:
                 nxt = day0 + timedelta(days=1, minutes=5)
@@ -929,10 +931,15 @@ def handle_uploading(job_id: int, hb) -> S.Outcome:
             raise S.Blocked("final_missing", "成片文件缺失或已改变，不能上传", "job_failed")
         pub = db.scalar(select(Publication).where(Publication.job_id == job.id))
         kind = job.kind or "long"
-        if kind != "long" and (pub is None or (not pub.video_id and not pub.session_url_enc)):
+        manual = S.is_manual(job)
+        # a Short created by hand goes out right away; a library batch published by hand keeps
+        # its own "per day", counted only among other hand-published videos
+        if kind != "long" and not (manual and kind == "short") and (
+                pub is None or (not pub.video_id and not pub.session_url_enc)):
             # at most N uploads per channel and local day (Shorts: shorts.per_day, local uploads:
             # uploads.per_day); the rest waits for the next day.  Long videos are limited when
             # they are made (WAITING_MATERIAL) and go out as soon as they are ready.
+            # Hand-published and automatic videos are counted separately.
             if kind == "short":    # per source and day (library Shorts: their own setting)
                 cap = int((_snapshot(job).get("library_shorts") or {}).get("per_day")
                           or settings_store.get(db, "shorts").get("per_day", 2))
@@ -942,13 +949,13 @@ def handle_uploading(job_id: int, hb) -> S.Outcome:
             tz = ZoneInfo(ch.timezone or "Asia/Shanghai")
             now_l = datetime.now(tz)
             day0 = now_l.replace(hour=0, minute=0, second=0, microsecond=0)
-            done = db.scalar(select(func.count(Publication.id)).join(Job, Job.id == Publication.job_id).where(
+            done = sum(1 for j in db.scalars(select(Job).join(Publication, Job.id == Publication.job_id).where(
                 Publication.channel_id == ch.id, Publication.video_id.is_not(None), Job.kind == kind,
                 *([Job.source_id == job.source_id] if kind == "short" else []),
-                Publication.created_at >= day0.astimezone(timezone.utc))) or 0
+                Publication.created_at >= day0.astimezone(timezone.utc))) if S.is_manual(j) == manual)
             if done >= max(1, cap):
                 nxt = (day0 + timedelta(days=1, minutes=5))
-                label = {"short": "Shorts", "upload": "本地上传视频"}[kind]
+                label = {"short": "Shorts", "upload": "手动发布的本地视频" if manual else "本地上传视频"}[kind]
                 return S.Outcome.wait((nxt - now_l).total_seconds(),
                                       f"今天已上传 {done} 条{label}（上限 {cap}），明天再上传")
         if pub is None:
@@ -1023,15 +1030,19 @@ def handle_uploading(job_id: int, hb) -> S.Outcome:
 
 
 # =========================================================== PROCESSING ===
-def _taken_days(db, ch: Channel, kind: str = "long", source_id: int | None = None) -> dict[str, int]:
+def _taken_days(db, ch: Channel, kind: str = "long", source_id: int | None = None,
+                manual: bool = False) -> dict[str, int]:
     """Public / scheduled publications per local day, counted separately for
     long videos and Shorts (each has its own daily limit and time slots);
-    Shorts per source (live sources and the local library have their own)."""
+    Shorts per source (live sources and the local library have their own).
+    Hand-published and automatic videos do not take each other's days."""
     tz = ZoneInfo(ch.timezone or "Asia/Shanghai")
     out: dict[str, int] = {}
-    for p in db.scalars(select(Publication).join(Job, Job.id == Publication.job_id).where(
+    for p, j in db.execute(select(Publication, Job).join(Job, Job.id == Publication.job_id).where(
             Publication.channel_id == ch.id, Publication.privacy_applied.in_(["public", "scheduled"]),
-            Job.kind == kind, *([Job.source_id == source_id] if source_id else []))):
+            Job.kind == kind, *([Job.source_id == source_id] if source_id else []))).all():
+        if S.is_manual(j) != manual:
+            continue
         when = p.publish_at or p.published_at
         if when:
             d = when.astimezone(tz).date().isoformat()
@@ -1119,7 +1130,7 @@ def handle_processing(job_id: int, hb) -> S.Outcome:
     now_local = datetime.now(tz)
     with session_scope() as db:
         ch = db.get(Channel, job.channel_id)
-        taken = _taken_days(db, ch, kind, job.source_id if kind == "short" else None)
+        taken = _taken_days(db, ch, kind, job.source_id if kind == "short" else None, S.is_manual(job))
     try:
         if mode == "public":
             today = now_local.date().isoformat()

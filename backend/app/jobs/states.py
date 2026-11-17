@@ -35,6 +35,13 @@ STAGE_LABEL = {
     UNKNOWN_REMOTE_RESULT: "远端结果待核对",
 }
 
+def is_manual(job) -> bool:
+    """Created by a click in the panel ("发布所选" in the library, "立即创建任务" on a source)
+    rather than by the scheduler.  Manual jobs are not counted in the automatic daily
+    limits, and automatic jobs are not counted against a manual batch's own "per day"."""
+    return bool((job.config_snapshot or {}).get("manual"))
+
+
 # which service handles which stage
 ROLE_STAGES = {
     "planner": [WAITING_MATERIAL, PLANNED],

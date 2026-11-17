@@ -223,7 +223,8 @@ def publish(body: PublishIn, db: Session = Depends(get_db), u: User = Depends(cu
         U.check_target(db, mode == "fixed", body.template_id, body.channel_id)
     except U.UploadError as e:
         raise APIError(422, "not_ready", str(e))
-    opts = {**body.model_dump(exclude={"ids"}), "template_mode": mode}
+    # clicked by hand: not counted in the automatic daily publishing limit
+    opts = {**body.model_dump(exclude={"ids"}), "template_mode": mode, "manual": True}
     opts["publish_slots"] = sorted(set(body.publish_slots))
     results = []
     for sid in body.ids:

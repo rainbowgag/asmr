@@ -166,9 +166,9 @@ def create_short_jobs() -> int:
             tpl = db.get(Template, src.short_template_id)
             if ch is None or not ch.enabled or tpl is None or tpl.archived or not tpl.current_version_id:
                 continue
-            today = db.scalar(select(func.count(Job.id)).where(
+            today = sum(1 for j in db.scalars(select(Job).where(   # Shorts created by hand do not count
                 Job.source_id == src.id, Job.kind == "short", Job.created_at >= since,
-                (Job.hold.is_(None)) | (Job.hold != S.CANCELED))) or 0
+                (Job.hold.is_(None)) | (Job.hold != S.CANCELED))) if not S.is_manual(j))
             waiting = db.scalar(select(func.count(Job.id)).where(
                 Job.source_id == src.id, Job.kind == "short", Job.stage.in_([S.WAITING_MATERIAL, S.PLANNED]),
                 (Job.hold.is_(None)) | (Job.hold.not_in(list(S.FINAL_HOLDS))))) or 0

@@ -118,6 +118,7 @@ def create_job(body: CreateJobIn, request: Request, db: Session = Depends(get_db
         raise APIError(422, "incomplete", "模板没有可用版本")
     all_s = settings_store.get_all(db)
     snap = {k: all_s[k] for k in ("pipeline", "encode", "qc", "vad", "title", "shorts")}
+    snap["manual"] = True          # "立即创建任务": not counted in the automatic daily limits
     j = Job(source_id=src.id, channel_id=src.channel_id, stage=S.WAITING_MATERIAL, kind=body.kind,
             template_version_id=tpl.current_version_id, config_snapshot=snap, output={},
             manual_redo=body.manual_redo, priority=50)
