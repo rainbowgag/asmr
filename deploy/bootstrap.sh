@@ -21,7 +21,7 @@ printf '\n\033[1m== ASMR 自动生产与发布面板 · 一键安装 ==\033[0m\n
 echo "安装目录：$DIR"
 
 for c in curl tar sha256sum; do
-  command -v $c >/dev/null || { apt-get update -y >/dev/null && apt-get install -y curl tar coreutils >/dev/null; break; }
+  command -v $c >/dev/null || { apt-get -o DPkg::Lock::Timeout=900 update -y >/dev/null && apt-get -o DPkg::Lock::Timeout=900 install -y curl tar coreutils >/dev/null; break; }
 done
 
 # ---------------------------------------------------------------- 域名 ---

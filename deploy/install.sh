@@ -67,8 +67,18 @@ done
 step "安装 Docker"
 if ! command -v docker >/dev/null || ! docker compose version >/dev/null 2>&1; then
   export DEBIAN_FRONTEND=noninteractive
-  apt-get update -y
-  if ! apt-get install -y docker.io docker-compose-v2; then
+  # A fresh VPS often runs unattended-upgrades for its first 30+ minutes and
+  # holds the dpkg lock; wait for it instead of failing straight away.
+  if pgrep -f '/usr/bin/unattended-upgrade$' >/dev/null || pgrep -x 'apt|apt-get|dpkg' >/dev/null; then
+    c_warn "系统正在自动更新（占用 apt 锁），等待其完成，最长 30 分钟…"
+    for i in $(seq 1 180); do
+      pgrep -f '/usr/bin/unattended-upgrade$' >/dev/null || pgrep -x 'apt|apt-get|dpkg' >/dev/null || break
+      sleep 10
+    done
+  fi
+  APT=(apt-get -o DPkg::Lock::Timeout=600)
+  "${APT[@]}" update -y
+  if ! "${APT[@]}" install -y docker.io docker-compose-v2; then
     c_warn "apt 安装失败，改用 Docker 官方脚本"
     curl -fsSL https://get.docker.com | sh
   fi
