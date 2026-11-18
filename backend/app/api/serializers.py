@@ -25,10 +25,23 @@ def source(s: LiveSource) -> dict:
     }
 
 
+def _auth_client(c: Channel) -> str | None:
+    """Which OAuth client the channel was authorised with ("web" | "device"); no token values."""
+    if not c.tokens_enc:
+        return None
+    try:
+        import json
+        from ..security import decrypt
+        return json.loads(decrypt(c.tokens_enc)).get("client") or "web"
+    except Exception:
+        return None
+
+
 def channel(c: Channel) -> dict:
     return {
         "id": c.id, "yt_channel_id": c.yt_channel_id, "title": c.title, "auth_status": c.auth_status,
-        "authorized": bool(c.tokens_enc), "confirmed": c.confirmed, "timezone": c.timezone,
+        "authorized": bool(c.tokens_enc), "auth_client": _auth_client(c), "confirmed": c.confirmed,
+        "timezone": c.timezone,
         "publish_mode": c.publish_mode, "publish_slots": c.publish_slots or [], "daily_limit": c.daily_limit,
         "category_id": c.category_id, "description_template": c.description_template,
         "default_tags": c.default_tags or [], "notify_emails": c.notify_emails or [], "enabled": c.enabled,

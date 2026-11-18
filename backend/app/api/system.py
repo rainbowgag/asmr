@@ -16,6 +16,7 @@ from ..config import get_settings
 from ..db import SessionLocal, get_db, utcnow
 from ..jobs import states as S
 from ..jobs import system as sysinfo
+from ..youtube import creds
 from ..models import AlertState, AuditEvent, Channel, Job, LiveSource, Publication, ServiceHeartbeat, User
 from . import serializers as ser
 from .deps import APIError, audit, current_session, current_user, page_params
@@ -75,7 +76,6 @@ def health(db: Session = Depends(get_db), u: User = Depends(current_user)):
     s = get_settings()
     beats = {h.name: {"at": ser.iso(h.at), "age_s": int((utcnow() - h.at).total_seconds()), "info": h.info}
              for h in db.scalars(select(ServiceHeartbeat))}
-    yt = settings_store.get(db, "youtube")
     mail = settings_store.get(db, "mail")
     return {
         "database": True,
@@ -84,7 +84,7 @@ def health(db: Session = Depends(get_db), u: User = Depends(current_user)):
         "master_key": True,
         "services": beats,
         "disk": sysinfo.disk_usage(), "memory": sysinfo.memory(), "load": sysinfo.load_avg(),
-        "oauth_configured": bool(yt.get("client_id") and settings_store.get_secret(db, "google_client_secret")),
+        "oauth_configured": creds.any_configured(db),
         "mail_configured": bool(mail.get("enabled") and mail.get("host") and mail.get("recipients")),
         "public_base_url": s.public_base_url, "oauth_redirect_uri": s.oauth_redirect_uri,
     }

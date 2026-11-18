@@ -8,8 +8,46 @@
 </head>
 <body>
 <main>
-<h1>YouTube 授权教程：创建 Web 应用客户端 ID 和密钥</h1>
-<p class="sub">按顺序做完下面 8 步，就能让面板把视频上传到你的 YouTube 频道。整个过程约 10 分钟，只需要做一次。</p>
+<h1>YouTube 授权教程</h1>
+<p class="sub">有两种方式。<b>推荐先用“设备码授权”</b>：4 步、约 5 分钟，不需要域名验证、Search Console、品牌验证和公开页面。
+已经用网页方式（Web 应用客户端）绑定的频道不受影响，可以继续使用。</p>
+
+<h2 id="device">推荐：设备码授权（电视和受限输入设备客户端）</h2>
+<p>授权时面板显示一个授权码，你在<b>自己电脑的浏览器</b>里打开 <code>google.com/device</code> 输入它，登录 Google 点允许即可。不需要手机，也不用在服务器上操作。</p>
+
+<h3>D1　创建项目并启用 YouTube Data API v3</h3>
+<div class="step"><ol>
+  <li>打开 <a href="https://console.cloud.google.com/projectcreate" target="_blank" rel="noopener">https://console.cloud.google.com/projectcreate</a>，项目名称随便填（如 <code>asmr-autopub</code>）→ <span class="ui">创建</span>，确认左上角已切换到这个项目。</li>
+  <li>打开 <a href="https://console.cloud.google.com/apis/library/youtube.googleapis.com" target="_blank" rel="noopener">YouTube Data API v3 页面</a> → <span class="ui">启用</span>。</li>
+</ol></div>
+
+<h3>D2　同意屏幕：只填名称和邮箱，然后发布为正式版</h3>
+<div class="step"><ol>
+  <li>打开 <a href="https://console.cloud.google.com/auth/overview" target="_blank" rel="noopener">Google Auth Platform</a> → <span class="ui">开始</span>：应用名称随便填（如 <code>ASMR Auto Publisher</code>），用户支持邮箱选你的邮箱 → 受众群体选 <b>外部</b> → 联系邮箱填你的邮箱 → 同意政策 → <span class="ui">创建</span>。</li>
+  <li>左侧 <span class="ui">受众群体</span>（Audience）→ 发布状态下点 <span class="ui">发布应用</span>（Publish app）→ 确认，状态变为<b>正式版</b>（In production）。</li>
+</ol>
+<p class="warn">一定要发布为正式版。停留在“测试”状态时，Google 发的授权 7 天后就会失效，频道会反复要求重新授权。发布时如果提示“需要验证”，不用理会，直接确认即可：自己的频道不需要通过 Google 验证。</p>
+<p>这里<b>不需要</b>填首页、隐私政策、已获授权的网域，也不需要添加权限范围（Scopes）或测试用户。</p></div>
+
+<h3>D3　创建“电视和受限输入设备”客户端</h3>
+<div class="step"><ol>
+  <li>Google Auth Platform 左侧 <span class="ui">客户端</span>（Clients）→ <span class="ui">创建客户端</span>。</li>
+  <li>应用类型选 <b>电视和受限输入设备</b>（TVs and Limited Input devices），名称随便填 → <span class="ui">创建</span>。</li>
+  <li>弹窗里显示<b>客户端 ID</b>（以 <code>.apps.googleusercontent.com</code> 结尾）和<b>客户端密钥</b>（以 <code>GOCSPX-</code> 开头），复制下来。以后也可以点客户端名称再查看。</li>
+</ol></div>
+
+<h3>D4　填到面板并授权频道</h3>
+<div class="step"><ol>
+  <li>面板 → <span class="ui">频道</span> → “设备码授权（推荐）”卡片：粘贴客户端 ID 和密钥 → <span class="ui">保存客户端</span>。</li>
+  <li>点 <span class="ui">用设备码授权频道</span>（或右上角 <span class="ui">+ 授权 YouTube 频道</span>），面板显示一个授权码，例如 <code>ABCD-EFGH</code>。</li>
+  <li>在这台电脑的浏览器里打开 <a href="https://www.google.com/device" target="_blank" rel="noopener">google.com/device</a> → 输入授权码 → 选择<b>拥有 YouTube 频道的账号</b>（有品牌账号时选中那个频道）。</li>
+  <li>看到“Google 尚未验证此应用”时，点 <span class="ui">高级</span> → <span class="ui">转至 …（不安全）</span> → <span class="ui">允许</span>。这是因为应用没有提交 Google 验证，自己的频道使用没有问题。</li>
+  <li>回到面板，几秒内显示“授权成功”。核对频道名称和 ID → <span class="ui">确认绑定</span>，选择发布方式。</li>
+</ol>
+<p class="warn">YouTube API 审核仍然需要：未通过 YouTube API 合规审核的项目，API 上传的视频会被锁定为私享。要自动公开，请提交 <a href="https://support.google.com/youtube/contact/yt_api_form" target="_blank" rel="noopener">YouTube API 审核表</a>。这一点和用哪种授权方式无关。</p></div>
+
+<h2 id="web">网页授权（Web 应用客户端，旧方式）</h2>
+<p class="sub">需要重定向地址、域名验证和 Google 品牌验证。新面板建议用上面的设备码授权；下面的步骤留给已经在用这种方式的面板。</p>
 
 <div class="toc"><ol>
   <li><a href="#s1">创建 Google Cloud 项目</a></li>

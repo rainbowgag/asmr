@@ -21,6 +21,12 @@ API = "https://www.googleapis.com/youtube/v3"
 UPLOAD = "https://www.googleapis.com/upload/youtube/v3"
 SCOPES = ["https://www.googleapis.com/auth/youtube.upload",
           "https://www.googleapis.com/auth/youtube"]
+# device ("TVs and Limited Input devices") clients: no redirect URI, no authorised domain.
+# The device flow only allows the "youtube" scope, which covers uploads, thumbnails and
+# privacy changes.
+DEVICE_CODE_URL = "https://oauth2.googleapis.com/device/code"
+DEVICE_SCOPES = ["https://www.googleapis.com/auth/youtube"]
+DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code"
 
 
 class YouTubeError(RuntimeError):
@@ -83,13 +89,71 @@ class Tokens:
     refresh_token: str | None
     expires_at: float
     scope: str = ""
+    client: str = "web"        # which OAuth client issued it: "web" | "device" (refresh needs the same one)
 
     def to_json(self) -> str:
         return json.dumps(self.__dict__)
 
     @classmethod
     def from_json(cls, s: str) -> "Tokens":
-        return cls(**json.loads(s))
+        d = json.loads(s)
+        return cls(**{k: v for k, v in d.items() if k in cls.__dataclass_fields__})
+
+
+class DevicePending(Exception):
+    """The user has not finished on google.com/device yet; poll again after ``interval`` seconds."""
+
+    def __init__(self, interval: int):
+        super().__init__("authorization_pending")
+        self.interval = interval
+
+
+def device_start(client_id: str) -> dict:
+    """Ask Google for a device code.  Returns device_code (keep on the server), user_code and
+    verification_url (show to the user), expires_in and interval (seconds)."""
+    try:
+        with httpx.Client(timeout=30) as c:
+            r = c.post(DEVICE_CODE_URL, data={"client_id": client_id, "scope": " ".join(DEVICE_SCOPES)})
+    except httpx.HTTPError as e:
+        raise YouTubeError("network", f"连接 Google 失败: {type(e).__name__}", True) from e
+    if r.status_code != 200:
+        e = classify(r)
+        if e.reason in ("invalid_client", "unauthorized_client", "invalid_scope", "restricted_client"):
+            raise YouTubeError("config", "Google 拒绝了这个客户端：请确认创建的是“电视和受限输入设备”类型的客户端，"
+                                         f"并且项目已启用 YouTube Data API v3（{e.reason}）", False, r.status_code, e.reason)
+        raise e
+    j = r.json()
+    return {"device_code": j["device_code"], "user_code": j["user_code"],
+            "verification_url": j.get("verification_url") or j.get("verification_uri") or "https://www.google.com/device",
+            "expires_in": int(j.get("expires_in", 1800)), "interval": int(j.get("interval", 5))}
+
+
+def device_poll(client_id: str, client_secret: str, device_code: str, interval: int = 5) -> Tokens:
+    """One poll of the token endpoint.  Raises DevicePending while the user is not done,
+    YouTubeError("denied") / ("expired") when the flow is over."""
+    try:
+        with httpx.Client(timeout=30) as c:
+            r = c.post(TOKEN_URL, data={"client_id": client_id, "client_secret": client_secret,
+                                        "device_code": device_code, "grant_type": DEVICE_GRANT})
+    except httpx.HTTPError as e:
+        raise DevicePending(interval) from e      # transient: just try again
+    if r.status_code == 200:
+        j = r.json()
+        return Tokens(j["access_token"], j.get("refresh_token"), time.time() + int(j.get("expires_in", 3600)) - 60,
+                      j.get("scope", ""), client="device")
+    try:
+        err = r.json().get("error", "")
+    except Exception:
+        err = ""
+    if err == "authorization_pending":
+        raise DevicePending(interval)
+    if err == "slow_down":
+        raise DevicePending(interval + 5)
+    if err == "access_denied":
+        raise YouTubeError("denied", "你在 Google 页面上拒绝了授权", False, r.status_code, err)
+    if err == "expired_token":
+        raise YouTubeError("expired", "授权码已过期，请重新开始", False, r.status_code, err)
+    raise classify(r)
 
 
 def exchange_code(client_id: str, client_secret: str, redirect_uri: str, code: str) -> Tokens:
@@ -119,7 +183,7 @@ def refresh(client_id: str, client_secret: str, tok: Tokens) -> Tokens:
         raise e
     j = r.json()
     return Tokens(j["access_token"], j.get("refresh_token") or tok.refresh_token,
-                  time.time() + int(j.get("expires_in", 3600)) - 60, j.get("scope", tok.scope))
+                  time.time() + int(j.get("expires_in", 3600)) - 60, j.get("scope", tok.scope), client=tok.client)
 
 
 class Client:

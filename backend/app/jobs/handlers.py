@@ -853,13 +853,15 @@ def handle_generating(job_id: int, hb) -> S.Outcome:
 # ============================================================ UPLOADING ===
 def _yt_client(db, ch: Channel):
     from ..youtube import client as Y
+    from ..youtube import creds
     yt = settings_store.get(db, "youtube")
-    cid, secret = yt.get("client_id"), settings_store.get_secret(db, "google_client_secret")
-    if not cid or not secret:
-        raise S.Blocked("oauth_config", "未配置 Google OAuth 客户端", "youtube_auth")
     if not ch.tokens_enc:
         raise S.Blocked("youtube_auth", "频道未授权", "youtube_auth")
     state = {"tok": Y.Tokens.from_json(decrypt(ch.tokens_enc))}
+    # the token can only be refreshed with the client (web / device) that issued it
+    cid, secret = creds.get(db, state["tok"].client)
+    if not cid or not secret:
+        raise S.Blocked("oauth_config", "未配置这个频道授权时用的 Google OAuth 客户端", "youtube_auth")
     ch_id = ch.id
 
     def getter() -> str:

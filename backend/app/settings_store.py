@@ -154,7 +154,8 @@ DEFAULTS: dict[str, Any] = {
         "fixed_text": "ASMR",
     },
     "youtube": {
-        "client_id": "",
+        "client_id": "",                   # "Web application" client (redirect URI)
+        "device_client_id": "",            # "TVs and Limited Input devices" client (device code)
         "chunk_mb": 16,
         "default_language": "ja",
         "made_for_kids": False,
@@ -217,7 +218,8 @@ DEFAULTS: dict[str, Any] = {
     "logs": {"retention_days": 14},
 }
 
-SECRET_NAMES = {"ai_text_key", "ai_image_key", "smtp_password", "google_client_secret", "webhook_secret"}
+SECRET_NAMES = {"ai_text_key", "ai_image_key", "smtp_password", "google_client_secret",
+                "google_device_client_secret", "webhook_secret"}
 
 
 def _deep_merge(base: Any, over: Any) -> Any:

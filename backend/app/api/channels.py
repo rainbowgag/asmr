@@ -17,6 +17,7 @@ from ..models import Channel, Job, LiveSource, OAuthState, User
 from ..notify import alerts
 from ..security import decrypt, encrypt, new_token
 from ..youtube import client as Y
+from ..youtube import creds
 from . import public
 from . import serializers as ser
 from .deps import APIError, audit, current_session, current_user
@@ -37,6 +38,8 @@ def list_channels(db: Session = Depends(get_db), u: User = Depends(current_user)
     return {"items": [ser.channel(c) for c in db.scalars(select(Channel).order_by(Channel.id))],
             "oauth": {"client_id_set": bool(yt.get("client_id")),
                       "client_secret_set": bool(settings_store.get_secret(db, "google_client_secret")),
+                      "device_client_id_set": bool(yt.get("device_client_id")),
+                      "device_client_secret_set": bool(settings_store.get_secret(db, "google_device_client_secret")),
                       "redirect_uri": s.oauth_redirect_uri,
                       "javascript_origin": _origin(s.oauth_redirect_uri)},
             "brand": {**public.brand(db), "settings": settings_store.get(db, "brand")}}
@@ -56,17 +59,121 @@ class OAuthClientIn(BaseModel):
 
 @router.put("/channels/oauth-client")
 def set_oauth_client(body: OAuthClientIn, db: Session = Depends(get_db), u: User = Depends(current_user)):
-    settings_store.put(db, "youtube", {"client_id": body.client_id})
-    if body.client_secret:
-        settings_store.put_secret(db, "google_client_secret", body.client_secret.strip())
+    creds.put(db, creds.WEB, body.client_id, body.client_secret)
     audit(db, u, "settings", "youtube", "set_oauth_client", {"client_id": body.client_id})
     db.commit()
     return {"ok": True}
 
 
+@router.put("/channels/device-client")
+def set_device_client(body: OAuthClientIn, db: Session = Depends(get_db), u: User = Depends(current_user)):
+    """The "TVs and Limited Input devices" client used for device-code authorisation."""
+    creds.put(db, creds.DEVICE, body.client_id, body.client_secret)
+    audit(db, u, "settings", "youtube", "set_device_client", {"client_id": body.client_id})
+    db.commit()
+    return {"ok": True}
+
+
+def _bind_channels(db: Session, tok: "Y.Tokens", user_id: int, channel_pk: int | None) -> tuple[str, list[int]]:
+    """Store the tokens on every channel of the Google account.  Returns (result, channel ids);
+    result: ok | no_channel | no_refresh.  Raises YouTubeError when the channel list fails."""
+    chans = Y.Client(lambda: tok.access_token).my_channels()
+    if not chans:
+        return "no_channel", []
+    if not tok.refresh_token:
+        return "no_refresh", []
+    bound = []
+    for c in chans:
+        ch = db.scalar(select(Channel).where(Channel.yt_channel_id == c["id"]))
+        if ch is None and channel_pk:
+            pre = db.get(Channel, channel_pk)
+            if pre is not None and pre.yt_channel_id in (None, c["id"]):
+                ch = pre
+        if ch is None:
+            ch = Channel(yt_channel_id=c["id"], title=c["title"], confirmed=False)
+            db.add(ch)
+        ch.yt_channel_id, ch.title = c["id"], c["title"]
+        ch.tokens_enc = encrypt(tok.to_json())
+        ch.auth_status = "ok"
+        ch.last_error = None
+        db.flush()
+        alerts.resolve_alert(db, "youtube_auth", "channel", ch.id, note="频道已重新授权")
+        # jobs that were waiting for re-authorisation continue automatically
+        db.execute(update(Job).where(Job.channel_id == ch.id, Job.hold == S.BLOCKED,
+                                     Job.error_code.in_(["youtube_auth", "oauth_config"]))
+                   .values(hold=None, attempt=0, next_run_at=utcnow(), error_code=None, error_message=None))
+        bound.append(ch.id)
+    audit(db, db.get(User, user_id), "channel", ",".join(map(str, bound)), "oauth_bind", {"client": tok.client})
+    return "ok", bound
+
+
+# --------------------------------------------------- device-code authorisation ---
+DEVICE = "youtube_device"
+
+
+class DeviceStartIn(BaseModel):
+    channel_pk: int | None = None
+
+
+@router.post("/oauth/youtube/device/start")
+def device_start(body: DeviceStartIn, db: Session = Depends(get_db), ws=Depends(current_session)):
+    """Get a code for google.com/device.  The device code itself stays on the server."""
+    cid, secret = creds.get(db, creds.DEVICE)
+    if not cid or not secret:
+        raise APIError(422, "oauth_config", "请先填写“电视和受限输入设备”客户端的 ID 和密钥")
+    try:
+        d = Y.device_start(cid)
+    except Y.YouTubeError as e:
+        raise APIError(400, f"youtube_{e.kind}", str(e))
+    flow = new_token(24)
+    db.add(OAuthState(state=flow, user_id=ws.user_id, channel_pk=body.channel_pk, purpose=DEVICE,
+                      payload_enc=encrypt(d["device_code"])))
+    db.commit()
+    return {"flow_id": flow, "user_code": d["user_code"], "verification_url": d["verification_url"],
+            "expires_in": d["expires_in"], "interval": d["interval"]}
+
+
+class DevicePollIn(BaseModel):
+    flow_id: str = Field(min_length=8, max_length=64)
+    interval: int = Field(5, ge=1, le=60)
+
+
+@router.post("/oauth/youtube/device/poll")
+def device_poll(body: DevicePollIn, db: Session = Depends(get_db), ws=Depends(current_session)):
+    """One check whether the user finished on google.com/device.
+    status: pending | ok (ids) | denied | expired | no_channel | no_refresh | error (message)."""
+    st = db.get(OAuthState, body.flow_id)
+    if st is None or st.purpose != DEVICE or st.user_id != ws.user_id:
+        return {"status": "expired"}
+    if (utcnow() - st.created_at).total_seconds() > 1800:
+        db.delete(st)
+        db.commit()
+        return {"status": "expired"}
+    cid, secret = creds.get(db, creds.DEVICE)
+    try:
+        tok = Y.device_poll(cid or "", secret or "", decrypt(st.payload_enc), body.interval)
+    except Y.DevicePending as p:
+        return {"status": "pending", "interval": p.interval}
+    except Y.YouTubeError as e:
+        if e.kind in ("denied", "expired"):
+            db.delete(st)
+            db.commit()
+            return {"status": e.kind}
+        return {"status": "error", "message": str(e)}
+    user_id, channel_pk = st.user_id, st.channel_pk
+    db.delete(st)
+    try:
+        result, ids = _bind_channels(db, tok, user_id, channel_pk)
+    except Y.YouTubeError as e:
+        db.commit()
+        return {"status": "error", "message": str(e)}
+    db.commit()
+    return {"status": result, "ids": ids}
+
+
 def _new_auth_url(db: Session, user_id: int, channel_pk: int | None) -> str:
     yt = settings_store.get(db, "youtube")
-    if not yt.get("client_id") or not settings_store.get_secret(db, "google_client_secret"):
+    if not creds.configured(db, creds.WEB):
         raise APIError(422, "oauth_config", "请先填写 Google OAuth 客户端 ID 和密钥")
     state = new_token(24)
     db.add(OAuthState(state=state, user_id=user_id, channel_pk=channel_pk))
@@ -91,40 +198,15 @@ def oauth_callback(request: Request, state: str = "", code: str = "", error: str
     db.commit()
     if error or not code:
         return RedirectResponse(f"{base}/#/channels?oauth=denied", status_code=302)
-    yt = settings_store.get(db, "youtube")
+    cid, secret = creds.get(db, creds.WEB)
     try:
-        tok = Y.exchange_code(yt["client_id"], settings_store.get_secret(db, "google_client_secret"),
-                              get_settings().oauth_redirect_uri, code)
-        chans = Y.Client(lambda: tok.access_token).my_channels()
+        tok = Y.exchange_code(cid or "", secret or "", get_settings().oauth_redirect_uri, code)
+        result, bound = _bind_channels(db, tok, st.user_id, st.channel_pk)
     except Y.YouTubeError as e:
         return RedirectResponse(f"{base}/#/channels?oauth=error&msg={re.sub(r'[^A-Za-z0-9_ ]', '', str(e))[:80]}",
                                 status_code=302)
-    if not chans:
-        return RedirectResponse(f"{base}/#/channels?oauth=no_channel", status_code=302)
-    if not tok.refresh_token:
-        return RedirectResponse(f"{base}/#/channels?oauth=no_refresh", status_code=302)
-    bound = []
-    for c in chans:
-        ch = db.scalar(select(Channel).where(Channel.yt_channel_id == c["id"]))
-        if ch is None and st.channel_pk:
-            pre = db.get(Channel, st.channel_pk)
-            if pre is not None and pre.yt_channel_id in (None, c["id"]):
-                ch = pre
-        if ch is None:
-            ch = Channel(yt_channel_id=c["id"], title=c["title"], confirmed=False)
-            db.add(ch)
-        ch.yt_channel_id, ch.title = c["id"], c["title"]
-        ch.tokens_enc = encrypt(tok.to_json())
-        ch.auth_status = "ok"
-        ch.last_error = None
-        db.flush()
-        alerts.resolve_alert(db, "youtube_auth", "channel", ch.id, note="频道已重新授权")
-        # jobs that were waiting for re-authorisation continue automatically
-        db.execute(update(Job).where(Job.channel_id == ch.id, Job.hold == S.BLOCKED,
-                                     Job.error_code.in_(["youtube_auth", "oauth_config"]))
-                   .values(hold=None, attempt=0, next_run_at=utcnow(), error_code=None, error_message=None))
-        bound.append(ch.id)
-    audit(db, db.get(User, st.user_id), "channel", ",".join(map(str, bound)), "oauth_bind")
+    if result != "ok":
+        return RedirectResponse(f"{base}/#/channels?oauth={result}", status_code=302)
     db.commit()
     return RedirectResponse(f"{base}/#/channels?oauth=ok&ids={','.join(map(str, bound))}", status_code=302)
 
@@ -197,10 +279,12 @@ def test_channel(cid: int, db: Session = Depends(get_db), u: User = Depends(curr
     ch = db.get(Channel, cid)
     if ch is None or not ch.tokens_enc:
         raise APIError(404, "not_found", "频道未授权")
-    yt = settings_store.get(db, "youtube")
+    old = Y.Tokens.from_json(decrypt(ch.tokens_enc))
+    cid, secret = creds.get(db, old.client)
+    if not cid or not secret:
+        raise APIError(422, "oauth_config", "这个频道授权时用的 Google OAuth 客户端没有配置（或已删除）")
     try:
-        tok = Y.refresh(yt["client_id"], settings_store.get_secret(db, "google_client_secret"),
-                        Y.Tokens.from_json(decrypt(ch.tokens_enc)))
+        tok = Y.refresh(cid, secret, old)
         ch.tokens_enc = encrypt(tok.to_json())
         chans = Y.Client(lambda: tok.access_token).my_channels()
     except Y.YouTubeError as e:

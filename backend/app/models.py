@@ -55,8 +55,9 @@ class OAuthState(Base):
     state: Mapped[str] = mapped_column(String(64), primary_key=True)
     user_id: Mapped[int] = mapped_column(Integer)
     created_at: Mapped[datetime] = _ts(default=True)
-    purpose: Mapped[str] = mapped_column(String(32), default="youtube")
+    purpose: Mapped[str] = mapped_column(String(32), default="youtube")   # youtube | youtube_device
     channel_pk: Mapped[int | None] = mapped_column(Integer)
+    payload_enc: Mapped[str | None] = mapped_column(Text)   # device flow: the device code (encrypted)
 
 
 # ------------------------------------------------------------- settings ---
