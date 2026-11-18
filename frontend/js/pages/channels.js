@@ -94,9 +94,10 @@ export function Channels({ query }) {
           target="_blank" rel="noopener">详细图文教程：创建客户端 ID 和密钥 ↗</a></h2>
       <ol class="small" style="margin-top:0;padding-left:18px;color:var(--text-2)">
         <li>在 Google Cloud Console 创建项目并启用 <b>YouTube Data API v3</b>。</li>
-        <li>配置 OAuth 同意屏幕，添加作用域 youtube.upload 与 youtube；测试阶段把你的 Google 账号加入测试用户。</li>
+        <li>配置 OAuth 同意屏幕：应用名称和邮箱，再把上面“Google 品牌塑造”卡片里的首页、隐私政策、服务条款三个链接和已获授权的网域填进“品牌塑造”页。<b>不要</b>上传徽标、<b>不要</b>添加权限范围。</li>
+        <li>“受众群体”页点 <b>发布应用</b> 改为正式版（不需要提交验证；测试版的授权 7 天失效）。</li>
         <li>创建“Web 应用”类型的 OAuth 客户端，填写下面两个地址（必须完全一致）。</li>
-        <li>把客户端 ID 和密钥填到这里，然后点击右上角授权。</li>
+        <li>把客户端 ID 和密钥填到这里，然后点击右上角授权（看到“Google 尚未验证此应用”点 高级 → 继续）。</li>
       </ol>
       <div class="kv" style="margin-bottom:12px">
         <div>已获授权的重定向 URI</div><div class="row"><code>${o.redirect_uri}</code><${Btn} sm onClick=${() => copy(o.redirect_uri)}>复制<//></div>

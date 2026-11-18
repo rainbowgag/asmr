@@ -9,17 +9,17 @@
 <body>
 <main>
 <h1>YouTube 授权教程：创建 Web 应用客户端 ID 和密钥</h1>
-<p class="sub">按顺序做完下面 8 步，就能让面板把视频上传到你的 YouTube 频道。整个过程约 10 分钟，只需要做一次。</p>
+<p class="sub">按顺序做完下面 6 步，就能让面板把视频上传到你的 YouTube 频道。整个过程约 10 分钟，只需要做一次。
+<b>不需要</b>品牌验证，也不需要 Search Console（那些只在想去掉“未验证应用”提示时才做，见最后的“可选”部分）。</p>
 
 <div class="toc"><ol>
   <li><a href="#s1">创建 Google Cloud 项目</a></li>
   <li><a href="#s2">启用 YouTube Data API v3</a></li>
-  <li><a href="#s3">配置 OAuth 同意屏幕（品牌信息）</a></li>
-  <li><a href="#s4">添加权限范围（Scopes）</a></li>
-  <li><a href="#s5">添加测试用户 / 发布应用</a></li>
+  <li><a href="#s3">配置同意屏幕：应用信息 + 三个链接 + 网域</a></li>
+  <li><a href="#s5">发布应用（改为正式版）</a></li>
   <li><a href="#s6">创建“Web 应用”客户端，拿到 ID 和密钥</a></li>
   <li><a href="#s7">填到面板并授权频道</a></li>
-  <li><a href="#brand">品牌塑造（应用网域）与 Google 验证</a></li>
+  <li><a href="#brand">可选：Google 验证（去掉“未验证应用”提示）</a></li>
   <li><a href="#s8">常见错误</a></li>
 </ol></div>
 
@@ -43,36 +43,34 @@
   <li>搜索 <code>YouTube Data API v3</code>，点进去 → <span class="ui">启用</span>。</li>
 </ol></div>
 
-<h2 id="s3">第 3 步　配置 OAuth 同意屏幕（品牌信息）</h2>
+<h2 id="s3">第 3 步　配置同意屏幕：应用信息 + 三个链接 + 网域</h2>
 <div class="step"><ol>
   <li>左侧菜单 → <span class="ui">API 和服务</span> → <span class="ui">OAuth 同意屏幕</span>。新版控制台会显示为 <b>Google Auth Platform</b>，点 <span class="ui">开始</span>。</li>
-  <li><b>应用信息</b>：应用名称填 <code>ASMR 自动发布</code>（随意）；用户支持电子邮件选你的邮箱 → 下一步。</li>
+  <li><b>应用信息</b>：应用名称随意（例如 <code>ASMR Auto Publisher</code>）；用户支持电子邮件选你的邮箱 → 下一步。</li>
   <li><b>受众群体</b>：选 <span class="ui">外部</span>（External）→ 下一步。</li>
   <li><b>联系信息</b>：填你的邮箱 → 下一步 → 勾选同意政策 → <span class="ui">创建</span>。</li>
+  <li>左侧 <span class="ui">品牌塑造</span>（Branding）→ 往下找到<b>应用网域</b>，填下面三个地址（面板“频道 → Google 品牌塑造”卡片里可以一键复制），<b>已获授权的网域</b> → <span class="ui">添加网域</span> 填主域名 → <span class="ui">保存</span>：
+    <table>
+      <tr><th style="width:34%">应用首页</th><td><code data-fill="home">https://你的域名/home</code></td></tr>
+      <tr><th>应用隐私权政策链接</th><td><code data-fill="privacy">https://你的域名/privacy</code></td></tr>
+      <tr><th>应用服务条款链接</th><td><code data-fill="terms">https://你的域名/terms</code></td></tr>
+      <tr><th>已获授权的网域</th><td><code data-fill="domain">example.com</code>（主域名，例如面板是 <code>na.yaml.uk</code> 就填 <code>yaml.uk</code>）</td></tr>
+    </table></li>
 </ol>
-<p class="note">创建时如果出现“应用网域”“已获授权的网域”，可以先空着，第 8 步再统一填写；只给自己用、不做 Google 验证的话可以一直不填。</p></div>
+<p class="note">这三个页面面板已经自动提供（不用登录就能打开），不需要另外建网站。Google 要求先填好这些，第 4 步的“发布应用”按钮才能点。</p>
+<div class="warn"><b>不要上传应用徽标，也不要在“数据访问”页添加任何权限范围。</b>上传徽标或添加 <code>youtube.upload</code> 等敏感范围后，Google 会要求先通过验证才能发布为正式版。不添加也不影响使用：授权时面板会自动向 Google 申请上传和管理视频所需的权限。</div></div>
 
-<h2 id="s4">第 4 步　添加权限范围（Scopes）</h2>
+<h2 id="s5">第 4 步　发布应用（改为正式版）</h2>
 <div class="step"><ol>
-  <li>在 Google Auth Platform 左侧选 <span class="ui">数据访问</span>（Data Access）；旧版界面是同意屏幕里的“范围”一步。</li>
-  <li>点 <span class="ui">添加或移除范围</span>，在列表或“手动添加范围”里加入下面两个：
-    <pre>https://www.googleapis.com/auth/youtube.upload
-https://www.googleapis.com/auth/youtube</pre></li>
-  <li>点 <span class="ui">更新</span> → <span class="ui">保存</span>。</li>
+  <li>左侧 <span class="ui">受众群体</span>（Audience，部分界面叫“目标对象”）→ 发布状态下点 <span class="ui">发布应用</span>。</li>
+  <li>弹窗“要推送至生产模式吗？”→ <span class="ui">确认</span>。状态变为<b>正式版</b>（In production）即可，<b>不需要提交验证</b>。</li>
 </ol>
-<p>面板只用这两个权限：上传视频、读取频道信息和设置视频的公开状态/封面。</p></div>
-
-<h2 id="s5">第 5 步　添加测试用户 / 发布应用</h2>
-<div class="step">
-<p>新建的应用处于<b>测试</b>状态，只有“测试用户”能授权。两种做法选一种：</p>
-<ol>
-  <li><b>先测试</b>：左侧 <span class="ui">受众群体</span>（Audience）→ 测试用户 → <span class="ui">添加用户</span> → 填拥有频道的 Google 账号 → 保存。</li>
-  <li><b>长期使用（推荐）</b>：同一页点 <span class="ui">发布应用</span>，把状态改成“正式版”（In production）。</li>
-</ol>
-<div class="warn"><b>重要：</b>应用停留在“测试”状态时，Google 签发的授权令牌 <b>7 天后自动失效</b>，面板会提示“频道授权失效”，需要每周重新授权。点“发布应用”后令牌长期有效。只给自己用不需要通过 Google 审核：授权时会看到“Google 尚未验证此应用”，点 <span class="ui">高级</span> → <span class="ui">转至 ……（不安全）</span> 继续即可。</div>
+<div class="warn"><b>为什么必须发布：</b>应用停留在“测试”状态时，Google 签发的授权 <b>7 天后自动失效</b>，面板会每周提示“频道授权失效”。发布为正式版后长期有效。<br>
+“发布应用”按钮是灰色的，提示“如需发布应用，您必须在品牌页面中完成配置”：回到第 3 步把三个链接和网域填好保存。<br>
+点了发布却提示需要验证：到 <span class="ui">数据访问</span> 页把手动添加的范围全部删掉、去掉应用徽标，保存后再发布。</div>
 </div>
 
-<h2 id="s6">第 6 步　创建“Web 应用”客户端，拿到 ID 和密钥</h2>
+<h2 id="s6">第 5 步　创建“Web 应用”客户端，拿到 ID 和密钥</h2>
 <div class="step"><ol>
   <li>左侧 <span class="ui">客户端</span>（Clients）→ <span class="ui">创建客户端</span>；旧版界面是 <span class="ui">凭据</span> → <span class="ui">创建凭据</span> → <span class="ui">OAuth 客户端 ID</span>。</li>
   <li><b>应用类型</b>选 <span class="ui">Web 应用</span>（一定不要选“桌面应用”）。名称随意，例如 <code>asmr-panel</code>。</li>
@@ -83,7 +81,7 @@ https://www.googleapis.com/auth/youtube</pre></li>
 </ol>
 <div class="warn">两个地址必须和面板显示的<b>完全一致</b>：是 <code>https</code>、不带 <code>:8443</code> 端口、末尾没有斜杠。修改后 Google 可能要等 5 分钟到几小时才生效。</div></div>
 
-<h2 id="s7">第 7 步　填到面板并授权频道</h2>
+<h2 id="s7">第 6 步　填到面板并授权频道</h2>
 <div class="step">
 <p class="note">客户端 ID 和密钥只是告诉 Google“这是哪个应用”，<b>还没有授权任何频道</b>。必须由频道所有者再点一次“授权”同意，面板才能拿到这个频道的上传权限（只需要做一次，之后长期有效）。</p>
 <ol>
@@ -91,29 +89,22 @@ https://www.googleapis.com/auth/youtube</pre></li>
   <span class="small">注意：如果浏览器自动把面板的用户名/密码填进了这两个框，先清空再粘贴。</span></li>
   <li>点右上角 <span class="ui">+ 授权 YouTube 频道</span>，在你现在用的浏览器里：
     <ul>
-      <li>选择拥有频道的 Google 账号（有多个频道的品牌账号时，选要发布视频的那个）→ 勾选全部权限 → 继续；</li>
+      <li>选择拥有频道的 Google 账号（有多个频道的品牌账号时，选要发布视频的那个）；</li>
+      <li>出现“Google 尚未验证此应用”时，点 <span class="ui">高级</span> → <span class="ui">转至 ……（不安全）</span>。这是你自己建的应用，只给自己用，属于正常现象；</li>
+      <li>勾选全部权限 → 继续；</li>
       <li>Google 跳回面板的“频道”页就完成了，频道卡片上会显示授权结果。</li>
     </ul></li>
   <li>频道显示“已授权”后，点 <span class="ui">测试连接</span> 确认令牌有效；在频道卡片里设置发布方式（公开 / 定时 / 私享）和每天合成条数，保存。</li>
 </ol></div>
 
-<h2 id="brand">第 8 步　品牌塑造（应用网域）与 Google 验证</h2>
-<p>只给自己用时，第 1–7 步就够了（应用发布为“正式版”后令牌长期有效，授权时有“未验证”提示，最多 100 个用户）。如果想去掉“未验证”提示、提交 Google 验证，或准备 YouTube API 审核，按下面做。面板已经自动提供了需要的三个公开页面，不需要另外建网站。</p>
+<h2 id="brand">可选：Google 验证（去掉“未验证应用”提示）</h2>
+<p><b>只给自己用时，第 1–6 步就够了</b>：应用是“正式版”，授权长期有效；授权时会出现一次“未验证应用”提示，最多 100 个用户。下面的步骤只在你想去掉这个提示、提交 Google 验证时才需要做，可以跳过。</p>
 
-<h3>8.1 品牌塑造（应用网域）</h3>
+<h3>8.1 品牌信息检查</h3>
 <div class="step"><ol>
-  <li>Google Auth Platform → <span class="ui">品牌塑造</span>（Branding）。</li>
-  <li><b>应用名称</b>：和面板“频道 → Google 品牌塑造”里的应用名称保持一致（默认 <code>ASMR Auto Publisher</code>，可在面板修改）。<b>用户支持电子邮件</b>选你的邮箱。</li>
-  <li><b>应用徽标</b>：可以不上传。上传徽标后必须通过品牌验证才会显示，且验证会更严格。</li>
-  <li><b>应用网域</b>（三个地址都能在面板“频道”页一键复制）：
-    <table>
-      <tr><th style="width:34%">应用首页</th><td><code data-fill="home">https://你的域名/home</code></td></tr>
-      <tr><th>应用隐私权政策链接</th><td><code data-fill="privacy">https://你的域名/privacy</code></td></tr>
-      <tr><th>应用服务条款链接</th><td><code data-fill="terms">https://你的域名/terms</code></td></tr>
-    </table>
-    这三个页面不用登录就能打开（英文为主，附中文摘要），内容包含 Google 和 YouTube API 要求的说明：用到哪些数据、怎么保存、如何撤销授权、Limited Use 声明、YouTube 服务条款链接。页面上的联系邮箱在一键安装时填写，也可以在面板“频道”页修改。</li>
-  <li><b>已获授权的网域</b> → <span class="ui">添加网域</span>，填<b>主域名</b>：<code data-fill="domain">example.com</code>（例如面板是 <code>na.yaml.uk</code>，这里填 <code>yaml.uk</code>）。</li>
-  <li><b>开发者联系信息</b>填你的邮箱 → <span class="ui">保存</span>。</li>
+  <li><b>应用名称</b>：和面板“频道 → Google 品牌塑造”里的应用名称保持一致（默认 <code>ASMR Auto Publisher</code>，可在面板修改）。</li>
+  <li>第 3 步的三个链接（首页、隐私政策、服务条款）和已获授权的网域已填写。这三个页面英文为主，附中文摘要，包含 Google 和 YouTube API 要求的说明：用到哪些数据、怎么保存、如何撤销授权、Limited Use 声明、YouTube 服务条款链接。页面上的联系邮箱在一键安装时填写，也可以在面板“频道”页修改。</li>
+  <li>提交验证时才在 <span class="ui">数据访问</span> 页添加 <code>youtube.upload</code> 和 <code>youtube</code> 两个范围（见 8.4）。</li>
 </ol>
 <div class="warn">首页请填 <code>/home</code>，不要只填域名根地址：根地址 <code>https://你的域名/</code> 是面板登录页，Google 审核要求首页不用登录就能看到应用介绍和隐私政策链接。</div></div>
 
@@ -152,11 +143,13 @@ youtube: After upload, the app sets the video's thumbnail (thumbnails.set), upda
 <h2 id="s8">常见错误</h2>
 <table>
   <tr><th style="width:34%">提示</th><th>原因和解决办法</th></tr>
-  <tr><td><code>redirect_uri_mismatch</code></td><td>第 6 步的重定向 URI 和面板显示的不一致。到客户端设置里改成一模一样（注意 https、端口、末尾斜杠），保存后等几分钟再试。</td></tr>
-  <tr><td><code>access_denied</code> / “此应用未经验证，只能由开发者批准的测试人员访问”</td><td>应用还在测试状态，而登录的账号不是测试用户。按第 5 步添加测试用户，或发布应用。</td></tr>
+  <tr><td><code>redirect_uri_mismatch</code></td><td>第 5 步的重定向 URI 和面板显示的不一致。到客户端设置里改成一模一样（注意 https、端口、末尾斜杠），保存后等几分钟再试。</td></tr>
+  <tr><td>“发布应用”是灰色的：“如需发布应用，您必须在品牌页面中完成配置”</td><td>品牌塑造页还没填首页、隐私政策链接或已获授权的网域。按第 3 步填好保存后再发布。</td></tr>
+  <tr><td>点“发布应用”提示需要提交验证</td><td>上传了应用徽标，或在“数据访问”页手动添加了敏感范围。删掉徽标和手动添加的范围，保存后再发布。不加范围不影响授权和上传。</td></tr>
+  <tr><td><code>access_denied</code> / “此应用未经验证，只能由开发者批准的测试人员访问”</td><td>应用还在测试状态，而登录的账号不是测试用户。按第 4 步发布应用。</td></tr>
   <tr><td>品牌验证失败：“您的首页网址 … 对应的网站未注册到您的名下”</td><td>主域名还没在 Search Console 验证所有权，或者是用另一个 Google 账号验证的。按 <a href="#brand">第 8.2 步</a> 在 <a href="https://search.google.com/search-console/welcome" target="_blank" rel="noopener">Search Console</a> 用 Cloud 项目所有者的账号验证主域名（网域类型），等 24 小时后在验证中心选“我已解决相关问题”重新申请。</td></tr>
   <tr><td>“Google 尚未验证此应用”</td><td>正常现象。点“高级” → “转至 ……（不安全）”。这是你自己的应用，只给自己用。</td></tr>
-  <tr><td>每隔 7 天提示频道授权失效</td><td>应用仍是测试状态。按第 5 步发布应用，然后重新授权一次。</td></tr>
+  <tr><td>每隔 7 天提示频道授权失效</td><td>应用仍是测试状态。按第 4 步发布应用，然后重新授权一次。</td></tr>
   <tr><td>上传成功但视频一直是“私享”，无法公开</td><td>Google 规定 2020 年 7 月 28 日之后创建、且未通过审核的 API 项目，上传的视频会被锁定为私享。需要提交 <a href="https://support.google.com/youtube/contact/yt_api_form" target="_blank" rel="noopener">YouTube API 合规审核表</a>，通过后面板会自动公开/定时公开。审核前可在 YouTube Studio 手动公开。</td></tr>
   <tr><td><code>quotaExceeded</code>（配额用完）</td><td>每个项目默认每天 10,000 配额单位，上传视频消耗的配额远高于普通查询。面板会等到太平洋时间 0 点配额重置后自动继续；需要更多可在 Google Cloud 申请提高配额。</td></tr>
   <tr><td>“长视频上传资格：未开通”</td><td>超过 15 分钟的视频需要频道先完成手机验证：打开 <a href="https://www.youtube.com/verify" target="_blank" rel="noopener">youtube.com/verify</a>。</td></tr>
