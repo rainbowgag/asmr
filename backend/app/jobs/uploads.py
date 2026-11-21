@@ -28,6 +28,8 @@ UPLOAD_ROOM = "local"
 PRIVACY = ("scheduled", "public", "private")
 FULL, SHORTS = "full", "shorts"          # RecordingSession.upload_mode
 SHORTS_SECONDS = (5, 180)                # YouTube Shorts may be up to 3 minutes
+MERGING = "merging"                      # RecordingSession.status while it is being merged (merges.py)
+GONE = ("deleted", MERGING)              # not available for publishing / Shorts
 
 
 class UploadError(ValueError):
@@ -145,6 +147,8 @@ def publish_item(db: Session, sess: RecordingSession, opts: dict) -> Job:
     frame; older callers pass use_template / template_id instead), remove_speech,
     title_mode ("ai" | "filename"), privacy ("scheduled" | "public" | "private"),
     per_day, publish_slots.  The whole file is reserved for the job."""
+    if sess.status == MERGING:
+        raise UploadError("这个视频正在合并，合并完成后会删除；请发布合并后的新视频")
     if (sess.upload_mode or FULL) == SHORTS:
         raise UploadError("这个视频设置为“只发 Shorts”，不发布完整视频；要发完整视频请先把发布方式改回“完整视频”")
     if live_job(item_jobs(db, [sess.id]).get(sess.id, [])) is not None:
@@ -342,7 +346,7 @@ def auto_publish(db: Session) -> list[str]:
     opts["use_template"] = cfg.get("template_mode", "item") != "none"
     problems = []
     for sess in db.scalars(select(RecordingSession).where(RecordingSession.source_id == src,
-                                                          RecordingSession.status != "deleted")
+                                                          RecordingSession.status.not_in(GONE))
                           .order_by(RecordingSession.id)):
         if want <= 0:
             break

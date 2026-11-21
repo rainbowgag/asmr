@@ -139,7 +139,9 @@ def short_candidates(db: Session, source_id: int, pad_us: int, clip_us: int, sin
     excluded; ``session_ok(session)`` can skip sessions.
     Returns [(length_us, session_id, start_us, end_us)] longest first."""
     out = []
-    q = select(RecordingSession).where(RecordingSession.source_id == source_id, RecordingSession.status != "deleted")
+    # "merging": a library video being joined into a new one (its file goes away afterwards)
+    q = select(RecordingSession).where(RecordingSession.source_id == source_id,
+                                       RecordingSession.status.not_in(("deleted", "merging")))
     if since is not None:
         q = q.where(RecordingSession.started_at >= since)
     for s in db.scalars(q):

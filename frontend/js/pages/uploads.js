@@ -4,6 +4,7 @@ const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
 const ITEM_STATE = {
   checking: ['b-info', '检查中'], bad: ['b-err', '无法读取'], idle: ['', '未发布'], publishing: ['b-accent', '发布中'],
   published: ['b-ok', '已发布'], uploaded_private: ['b-ok', '已上传(私享)'], problem: ['b-err', '需处理'], missing: ['b-err', '文件缺失'],
+  merging: ['b-accent', '合并中'],
 };
 const PRIVACY = { scheduled: '按时间定时公开', public: '上传后立即公开', private: '私享（只上传，不公开）' };
 const FILTERS = [['all', '全部'], ['idle', '未发布'], ['shorts', '只发 Shorts'], ['publishing', '发布中'], ['done', '已发布'], ['problem', '需处理']];
@@ -156,6 +157,62 @@ function TrimDialog({ items, onClose, onDone }) {
   <//>`;
 }
 
+// -------------------------------------------------------------------- merge ---
+function MergeDialog({ data, items, onClose, onDone }) {
+  const [list, setList] = useState(items);
+  const [title, setTitle] = useState('');
+  const [busy, setBusy] = useState(false);
+  const move = (i, d) => { const n = [...list]; [n[i], n[i + d]] = [n[i + d], n[i]]; setList(n); };
+  const total = list.reduce((s, x) => s + Math.max(0, (x.duration_s || 0) - (x.intro_s || 0)), 0);
+  const sizes = new Set(list.map((x) => `${x.width}×${x.height}`));
+  const auto = data.settings.auto_publish;
+  const submit = async () => {
+    setBusy(true);
+    try {
+      const r = await post('/uploads/merge', { ids: list.map((x) => x.id), title: title.trim() });
+      onDone(r); toast('已加入合并队列，服务器在后台合并', 'ok'); onClose();
+    } catch (e) { toastErr(e); setBusy(false); }
+  };
+  return html`<${Modal} title=${`合并 ${list.length} 个视频`} onClose=${onClose}
+    footer=${html`<${Btn} onClick=${onClose}>取消<//><${Btn} kind="primary" disabled=${busy} onClick=${submit}>${busy ? '提交中…' : '开始合并'}<//>`}>
+    <p class="small muted" style="margin-top:0">按下面的顺序首尾相接合成一个新视频（约 ${fmtDur(total * 1e6)}）。设置过“去片头”的视频，会先去掉片头再合并。</p>
+    <table class="table small"><tbody>${list.map((x, i) => html`<tr key=${x.id}>
+      <td style="width:28px" class="muted">${i + 1}</td>
+      <td style="max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title=${x.filename}>${x.filename}</td>
+      <td class="muted">${x.duration_s != null ? fmtDur(x.duration_s * 1e6) : ''}${x.intro_s > 0 ? ` · 去片头 ${x.intro_s} 秒` : ''}</td>
+      <td style="white-space:nowrap"><button class="btn ghost sm" disabled=${i === 0} onClick=${() => move(i, -1)}>↑</button><button class="btn ghost sm" disabled=${i === list.length - 1} onClick=${() => move(i, 1)}>↓</button></td>
+    </tr>`)}</tbody></table>
+    ${sizes.size > 1 && html`<div class="notice warn small">这些视频的画面尺寸不同（${[...sizes].join('、')}），会统一成第一个视频的 ${list[0].width}×${list[0].height}，不足的部分加黑边，需要重新编码，耗时较长。</div>`}
+    <${Field} label="新视频文件名" hint="留空则用第一个视频的文件名加“（合并N个）”；标题方式选“用文件名”时它就是标题">
+      <input value=${title} maxlength="200" onInput=${(e) => setTitle(e.target.value)} placeholder=${`${(list[0].filename || '').replace(/\.[^.]+$/, '')}（合并${list.length}个）`} style="width:100%" /><//>
+    <div class="notice warn small">合并成功后，原来这 ${list.length} 个视频会从素材库<b>删除</b>（文件一起删除）。合并失败或取消时原视频保持不变。</div>
+    <p class="small muted">${auto ? '新视频进入素材库后，按“自动发布素材库”的计划（每天条数、发布时间）排队发布。' : '“自动发布素材库”目前是关闭的：新视频进入素材库后，需要手动点“发布”，或在下面的设置里开启自动发布。'}</p>
+  <//>`;
+}
+
+const MG_STATE = { queued: ['b-info', '排队中'], merging: ['b-accent', '合并中'], done: ['b-ok', '已完成'], failed: ['b-err', '失败'], canceled: ['', '已取消'] };
+
+function Merges({ data, setData, reload }) {
+  const rows = data.merges || [];
+  const active = rows.some((m) => m.status === 'queued' || m.status === 'merging');
+  useInterval(() => { if (active) reload(); }, 3000);
+  if (!rows.length) return null;
+  const act = async (path, method = post) => { try { setData(await method(path)); } catch (e) { toastErr(e); } };
+  return html`<div style="margin-bottom:12px"><div class="small muted" style="margin-bottom:4px">合并任务</div>
+    <table class="table small"><tbody>${rows.map((m) => html`<tr key=${m.id}>
+      <td style="max-width:320px"><div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title=${m.names.join('\n')}>${m.title}</div>
+        <div class="muted">${m.count} 个视频合并</div></td>
+      <td><span class=${'badge ' + MG_STATE[m.status][0]}>${MG_STATE[m.status][1]}</span></td>
+      <td style="width:180px">${m.status === 'merging' && html`<div class="bar"><i style=${`width:${Math.round(m.progress * 100)}%`}></i></div><div class="muted">${Math.round(m.progress * 100)}%</div>`}
+        ${m.status === 'failed' && html`<span class="err-text" title=${m.error}>${(m.error || '').slice(0, 80)}</span>`}
+        ${m.status === 'queued' && m.error && html`<span class="muted">${m.error}</span>`}</td>
+      <td style="white-space:nowrap">
+        ${(m.status === 'queued' || m.status === 'merging') && html`<button class="btn ghost sm" onClick=${() => confirm('取消这个合并？原视频会回到素材库。') && act(`/uploads/merges/${m.id}/cancel`)}>取消</button>`}
+        ${(m.status === 'failed' || m.status === 'canceled') && html`<button class="btn ghost sm" onClick=${() => act(`/uploads/merges/${m.id}/retry`)}>重试</button>`}
+        ${!['queued', 'merging'].includes(m.status) && html`<button class="btn ghost sm" onClick=${() => act(`/uploads/merges/${m.id}`, del)}>移除</button>`}</td>
+    </tr>`)}</tbody></table></div>`;
+}
+
 // ----------------------------------------------------------- publish dialog ---
 function PublishDialog({ data, ids, onClose, onDone }) {
   const s = data.settings;
@@ -299,6 +356,7 @@ function Library({ data, reload, setData }) {
   const [tplFor, setTplFor] = useState(null);
   const [trim, setTrim] = useState(null);
   const [modeFor, setModeFor] = useState(null);
+  const [merge, setMerge] = useState(null);
   const isDone = (x) => x.state === 'published' || x.state === 'uploaded_private';
   const isShorts = (x) => x.mode === 'shorts';
   const match = (x) => filter === 'all' || (filter === 'shorts' ? isShorts(x) : filter === 'done' ? isDone(x)
@@ -330,9 +388,11 @@ function Library({ data, reload, setData }) {
       <span class="spacer" style="flex:1"></span>
       ${allIdle.length > 0 && html`<${Btn} sm onClick=${() => setSel(chosen.length === allIdle.length ? new Set() : new Set(allIdle.map((x) => x.id)))}>${chosen.length === allIdle.length ? '取消全选' : `全选未发布（${allIdle.length}）`}<//>`}
       <${Btn} sm disabled=${!chosen.length} onClick=${() => setTrim(chosen)}>去片头${chosen.length ? `（${chosen.length}）` : ''}<//>
+      <${Btn} sm disabled=${chosen.length < 2} title="把选中的视频按顺序合成一个新视频，原视频删除" onClick=${() => setMerge(chosen)}>合并所选${chosen.length >= 2 ? `（${chosen.length}）` : ''}<//>
       <${Btn} sm kind="danger" disabled=${!chosen.length} onClick=${() => remove(chosen)}>删除所选<//>
       <${Btn} kind="primary" disabled=${!chosen.length} onClick=${() => setDialog(chosen.map((x) => x.id))}>发布所选${chosen.length ? `（${chosen.length}）` : ''}<//>
     </div>
+    <${Merges} data=${data} setData=${setData} reload=${reload} />
     ${items.length === 0 ? html`<div class="empty">${data.items.length ? '没有符合条件的视频' : '素材库是空的，先在上面上传视频'}</div>` : html`<div class="table-wrap"><table class="table"><thead><tr>
       <th></th><th></th><th>视频</th><th>模板</th><th>状态</th><th>发布设置</th><th>标题 / 发布时间</th><th></th></tr></thead><tbody>
       ${items.map((x) => html`<tr key=${x.id}>
@@ -357,8 +417,9 @@ function Library({ data, reload, setData }) {
           ${x.file_ok && (x.state === 'idle' || isShorts(x)) && html`<${Btn} sm onClick=${() => setModeFor(x)}>${isShorts(x) ? 'Shorts 设置' : '发布方式'}<//>`}
           ${x.state === 'publishing' && !x.job?.video_id && html`<${Btn} sm onClick=${() => cancel(x)}>取消发布<//>`}
           ${x.file_ok && html`<${Btn} sm kind="ghost" onClick=${() => setTplFor(x)}>做模板<//>`}
-          ${x.state !== 'publishing' && html`<${Btn} sm kind="ghost" onClick=${() => remove([x])}>${x.file_deleted ? '移除记录' : '删除'}<//>`}</td>
+          ${x.state !== 'publishing' && x.state !== 'merging' && html`<${Btn} sm kind="ghost" onClick=${() => remove([x])}>${x.file_deleted ? '移除记录' : '删除'}<//>`}</td>
       </tr>`)}</tbody></table></div>`}
+    ${merge && html`<${MergeDialog} data=${data} items=${merge} onClose=${() => setMerge(null)} onDone=${(r) => { setData(r); setSel(new Set()); }} />`}
     ${trim && html`<${TrimDialog} items=${trim} onClose=${() => setTrim(null)} onDone=${(r) => { setData(r); setSel(new Set()); }} />`}
     ${tplFor && html`<${TemplateFor} item=${tplFor} templates=${data.templates} onClose=${() => setTplFor(null)} />`}
     ${modeFor && html`<${ModeDialog} item=${modeFor} data=${data} onClose=${() => setModeFor(null)} onDone=${setData} />`}

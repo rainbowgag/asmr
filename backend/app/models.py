@@ -265,6 +265,23 @@ class LibraryDownload(Base):
     updated_at: Mapped[datetime] = _ts(default=True)
 
 
+class LibraryMerge(Base):
+    """Several library videos joined into one new library video (worker-download).
+    The source videos are locked (session status "merging") until it finishes;
+    on success they are deleted, on failure / cancel they go back to the library."""
+    __tablename__ = "library_merges"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    item_ids: Mapped[list] = mapped_column(JSON, default=list)      # in playing order
+    names: Mapped[list] = mapped_column(JSON, default=list)         # their file names, for the list
+    title: Mapped[str] = mapped_column(String(255), default="")     # file name of the new video
+    status: Mapped[str] = mapped_column(String(16), default="queued", index=True)  # queued|merging|done|failed|canceled
+    progress: Mapped[float] = mapped_column(Float, default=0.0)
+    error: Mapped[str | None] = mapped_column(Text)
+    session_id: Mapped[int | None] = mapped_column(ForeignKey("recording_sessions.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = _ts(default=True)
+    updated_at: Mapped[datetime] = _ts(default=True)
+
+
 # ------------------------------------------------------------------ jobs ---
 class Job(Base):
     __tablename__ = "jobs"

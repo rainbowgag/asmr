@@ -20,7 +20,7 @@ from ..jobs import states as S
 from ..jobs import uploads as U
 from ..jobs.system import disk_free_gb
 from ..media.ffmpeg import FFmpegError, ffprobe, run_ffmpeg
-from ..models import Channel, Job, LibraryDownload, MediaFile, RecordingSession, Template, TemplateVersion, User
+from ..models import Channel, Job, LibraryDownload, LibraryMerge, MediaFile, RecordingSession, Template, TemplateVersion, User
 from . import serializers as ser
 from .deps import APIError, audit, current_user
 from .files import frame_png_response
@@ -55,6 +55,16 @@ def _templates(db: Session) -> list[dict]:
     return out
 
 
+def _editable(db: Session, sid: int) -> RecordingSession:
+    """A library video that can be changed (not deleted, not locked by a merge)."""
+    sess = db.get(RecordingSession, sid)
+    if sess is None or not sess.is_upload or sess.status == "deleted":
+        raise APIError(404, "not_found", "视频不存在")
+    if sess.status == U.MERGING:
+        raise APIError(409, "merging", "这个视频正在合并，合并完成后会被删除；如需修改请先取消合并")
+    return sess
+
+
 def _item_state(mf: MediaFile | None, job: Job | None) -> str:
     if job is not None:
         if job.stage in S.TERMINAL_STAGES and job.hold is None:
@@ -84,13 +94,14 @@ def _library(db: Session) -> list[dict]:
         j = U.live_job(jl)
         up = ((j.config_snapshot or {}).get("upload") or {}) if j else {}
         tpl, tsrc = U.item_template(db, s)
+        state = "merging" if s.status == U.MERGING else _item_state(mf, j)
         items.append({
             "id": s.id, "filename": s.title, "created_at": ser.iso(s.started_at),
             "duration_s": round((mf.duration_us or 0) / US, 1) if mf else None,
             "width": mf.width if mf else None, "height": mf.height if mf else None,
             "size": mf.size if mf else None, "file_ok": bool(mf and mf.status == "ok"),
             "file_deleted": bool(mf is None or mf.status == "deleted"),
-            "state": _item_state(mf, j), "job": ser.job(j) if j else None,
+            "state": state, "job": ser.job(j) if j else None,
             "template_id": s.upload_template_id if tsrc == "item" else None,
             "template_name": tpl.name if tpl else None, "template_source": tsrc,
             "intro_s": U.intro_seconds(db, s.id),
@@ -114,7 +125,7 @@ def _overview(db: Session) -> dict:
                                                .order_by(Job.id.desc()).limit(10))] if src else []
     return {"settings": cfg, "channels": channels, "templates": _templates(db), "items": _library(db),
             "library_shorts": settings_store.get(db, "library_shorts"), "library_shorts_jobs": shorts,
-            "downloads": _downloads(db),
+            "downloads": _downloads(db), "merges": _merges(db),
             "auto_run": bool(settings_store.get(db, "auto_run")),
             "default_template": {"id": dt.id, "name": dt.name} if dt else None,
             "effective_channel_id": ch.id if ch is not None and ch.enabled else None,
@@ -282,9 +293,7 @@ class ItemModeIn(BaseModel):
 @router.put("/{sid}/mode")
 def set_item_mode(sid: int, body: ItemModeIn, db: Session = Depends(get_db), u: User = Depends(current_user)):
     """Publish a library video as a whole, or only cut Shorts from it (own length / template / count)."""
-    sess = db.get(RecordingSession, sid)
-    if sess is None or not sess.is_upload or sess.status == "deleted":
-        raise APIError(404, "not_found", "视频不存在")
+    sess = _editable(db, sid)
     if body.mode == U.SHORTS:
         j = U.live_job(U.item_jobs(db, [sid]).get(sid, []))
         if j is not None and not (j.stage in S.TERMINAL_STAGES and j.hold is None):
@@ -312,9 +321,7 @@ class ItemTemplateIn(BaseModel):
 @router.put("/{sid}/template")
 def set_item_template(sid: int, body: ItemTemplateIn, db: Session = Depends(get_db), u: User = Depends(current_user)):
     """Choose the template one library video is published with (per-video mode)."""
-    sess = db.get(RecordingSession, sid)
-    if sess is None or not sess.is_upload or sess.status == "deleted":
-        raise APIError(404, "not_found", "视频不存在")
+    sess = _editable(db, sid)
     if body.template_id is not None:
         tpl = U.usable_template(db, body.template_id)
         if tpl is None:
@@ -349,9 +356,7 @@ def cancel_publish(sid: int, db: Session = Depends(get_db), u: User = Depends(cu
 def remove(sid: int, db: Session = Depends(get_db), u: User = Depends(current_user)):
     """Delete a library video (and its file).  A queued publish is cancelled first;
     once uploading to YouTube has started it has to be handled in the job instead."""
-    sess = db.get(RecordingSession, sid)
-    if sess is None or not sess.is_upload or sess.status == "deleted":
-        raise APIError(404, "not_found", "视频不存在")
+    sess = _editable(db, sid)
     j = U.live_job(U.item_jobs(db, [sid]).get(sid, []))
     if j is not None and not (j.stage in S.TERMINAL_STAGES and j.hold is None):
         try:
@@ -569,6 +574,71 @@ def remove_download(did: int, db: Session = Depends(get_db), u: User = Depends(c
     return _overview(db)
 
 
+# ------------------------------------------------------------------ merge ---
+class MergeIn(BaseModel):
+    ids: list[int] = Field(min_length=2, max_length=50)     # in playing order
+    title: str = Field("", max_length=240)
+
+
+def _merges(db: Session) -> list[dict]:
+    rows = db.scalars(select(LibraryMerge).order_by(LibraryMerge.id.desc()).limit(20)).all()
+    return [{"id": r.id, "title": r.title, "names": r.names or [], "count": len(r.item_ids or []),
+             "status": r.status, "progress": r.progress, "error": r.error, "item_id": r.session_id,
+             "created_at": ser.iso(r.created_at)} for r in rows]
+
+
+@router.post("/merge")
+def merge(body: MergeIn, db: Session = Depends(get_db), u: User = Depends(current_user)):
+    """Join the selected library videos (in this order) into one new library video;
+    the selected videos are deleted once it is done."""
+    from ..jobs import merges as M
+    try:
+        m = M.request_merge(db, body.ids, body.title)
+    except M.MergeError as e:
+        raise APIError(422, "cannot_merge", str(e))
+    audit(db, u, "upload", ",".join(map(str, body.ids)), "merge", {"title": m.title, "merge_id": m.id})
+    db.commit()
+    return {"merge_id": m.id, **_overview(db)}
+
+
+def _merge_row(db: Session, mid: int) -> LibraryMerge:
+    m = db.get(LibraryMerge, mid)
+    if m is None:
+        raise APIError(404, "not_found", "合并任务不存在")
+    return m
+
+
+@router.post("/merges/{mid}/cancel")
+def cancel_merge(mid: int, db: Session = Depends(get_db), u: User = Depends(current_user)):
+    from ..jobs import merges as M
+    M.cancel(db, _merge_row(db, mid))
+    db.commit()
+    return _overview(db)
+
+
+@router.post("/merges/{mid}/retry")
+def retry_merge(mid: int, db: Session = Depends(get_db), u: User = Depends(current_user)):
+    from ..jobs import merges as M
+    m = _merge_row(db, mid)
+    if m.status not in ("failed", "canceled"):
+        raise APIError(409, "busy", "只有失败或已取消的合并可以重试")
+    try:
+        M.retry(db, m)
+    except M.MergeError as e:
+        raise APIError(422, "cannot_merge", str(e))
+    db.commit()
+    return _overview(db)
+
+
+@router.delete("/merges/{mid}")
+def remove_merge(mid: int, db: Session = Depends(get_db), u: User = Depends(current_user)):
+    m = db.get(LibraryMerge, mid)
+    if m is not None and m.status not in ("queued", "merging"):
+        db.delete(m)
+        db.commit()
+    return _overview(db)
+
+
 # ------------------------------------------------------------- trim intro ---
 class TrimIn(BaseModel):
     ids: list[int] = Field(min_length=1, max_length=500)
@@ -582,6 +652,9 @@ def trim_intro(body: TrimIn, db: Session = Depends(get_db), u: User = Depends(cu
     for sid in body.ids:
         sess = db.get(RecordingSession, sid)
         if sess is None or not sess.is_upload or sess.status == "deleted":
+            continue
+        if sess.status == U.MERGING:
+            skipped.append(f"{sess.title}：正在合并")
             continue
         j = U.live_job(U.item_jobs(db, [sid]).get(sid, []))
         mf = db.scalar(select(MediaFile).where(MediaFile.session_id == sid).limit(1))

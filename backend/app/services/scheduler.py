@@ -215,7 +215,7 @@ def create_library_short_jobs() -> int:
         made = uploads.item_short_counts(db)
         pick = None
         for sess in db.scalars(select(RecordingSession).where(RecordingSession.source_id == src_id,
-                                                              RecordingSession.status != "deleted",
+                                                              RecordingSession.status.not_in(uploads.GONE),
                                                               RecordingSession.upload_mode == uploads.SHORTS)
                                .order_by(RecordingSession.id)):
             o = uploads.shorts_options(db, sess)

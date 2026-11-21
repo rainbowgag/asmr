@@ -643,6 +643,92 @@ def test_manual_publish_outside_daily_limit(up_world, client, tmp_path):
                     rr.state = "released"
 
 
+def test_merge_library_videos(up_world, client, tmp_path, monkeypatch):
+    """Several library videos -> one new library video; the old ones are deleted afterwards.
+    Same format: streams copied; different frame sizes / an intro cut: re-encoded."""
+    from app.db import session_scope
+    from app.jobs import merges as M
+    from app.jobs import uploads as U
+    from app.media.ffmpeg import ffprobe
+    from app.models import LibraryMerge, MediaFile, RecordingSession
+    monkeypatch.setattr(M, "disk_free_gb", lambda: 100.0)
+
+    def add(name, secs, **kw):
+        clip = make_broadcast(tmp_path / name, secs, speech_at=[], **kw)
+        with session_scope() as db:
+            return U.add_library_item(db, clip, ffprobe(clip).duration_us, name).id
+
+    def files(sid):
+        with session_scope() as db:
+            return [f.path for f in db.scalars(select(MediaFile).where(MediaFile.session_id == sid))]
+
+    a, b = add("ma.ts", 6), add("mb.ts", 5)
+    _run_media()
+    old_paths = files(a) + files(b)
+    assert client.post("/api/v1/uploads/merge", json={"ids": [a]}).status_code == 422      # at least two
+    r = client.post("/api/v1/uploads/merge", json={"ids": [b, a], "title": "夜の合集"})
+    assert r.status_code == 200, r.text
+    d = r.json()
+    mid = d["merge_id"]
+    assert {i["id"]: i["state"] for i in d["items"]}[a] == "merging"
+    row = next(m for m in d["merges"] if m["id"] == mid)
+    assert row["status"] == "queued" and row["title"] == "夜の合集.mp4" and row["names"] == ["mb.ts", "ma.ts"]
+    # locked while merging: no publishing, no edits, no second merge, not picked automatically
+    r = client.post("/api/v1/uploads/publish", json={"ids": [a], "channel_id": up_world["channel"]})
+    assert r.json()["results"][0]["ok"] is False
+    assert client.delete(f"/api/v1/uploads/{a}").status_code == 409
+    assert client.post("/api/v1/uploads/merge", json={"ids": [a, b]}).status_code == 422
+    with session_scope() as db:
+        assert db.scalar(select(RecordingSession.id).where(RecordingSession.id.in_([a, b]),
+                                                           RecordingSession.status.not_in(U.GONE))) is None
+    assert M.run_one() is True
+    d = client.get("/api/v1/uploads").json()
+    row = next(m for m in d["merges"] if m["id"] == mid)
+    assert row["status"] == "done" and row["item_id"], row
+    new = next(i for i in d["items"] if i["id"] == row["item_id"])
+    assert new["filename"] == "夜の合集.mp4" and new["state"] == "checking" and new["intro_s"] == 0
+    assert a not in {i["id"] for i in d["items"]} and b not in {i["id"] for i in d["items"]}
+    assert not any(Path(p).exists() for p in old_paths)              # old files deleted
+    _run_media()
+    info = ffprobe(files(row["item_id"])[0])
+    assert abs(info.duration_us - 11 * US) < US and (info.width, info.height) == (540, 960)
+
+    # different frame size + an intro cut: re-encoded to the first video's frame, intro left out
+    c, e = add("mc.ts", 6), add("md.ts", 4, w=360, h=640, fps=25)
+    _run_media()
+    client.post("/api/v1/uploads/trim", json={"ids": [c], "seconds": 2})
+    mid = client.post("/api/v1/uploads/merge", json={"ids": [c, e]}).json()["merge_id"]
+    assert M.run_one() is True
+    with session_scope() as db:
+        m = db.get(LibraryMerge, mid)
+        assert m.status == "done", m.error
+        assert m.title == "mc（合并2个）.mp4"
+        path = db.scalar(select(MediaFile).where(MediaFile.session_id == m.session_id)).path
+    info = ffprobe(path)
+    assert (info.width, info.height) == (540, 960) and abs(info.duration_us - 8 * US) < US
+
+    # a failed merge gives the videos back; retry locks them again; cancel releases them
+    f, g = add("mf.ts", 3), add("mg.ts", 3)
+    _run_media()
+    mid = client.post("/api/v1/uploads/merge", json={"ids": [f, g]}).json()["merge_id"]
+
+    def boom(*a, **k):
+        raise M.FFmpegError("ffmpeg exited 1: broken", "", 1)
+    monkeypatch.setattr(M, "run_ffmpeg", boom)
+    assert M.run_one() is True
+    d = client.get("/api/v1/uploads").json()
+    assert next(m for m in d["merges"] if m["id"] == mid)["status"] == "failed"
+    assert {i["id"]: i["state"] for i in d["items"]}[f] == "idle"
+    assert all(Path(p).exists() for p in files(f) + files(g))
+    d = client.post(f"/api/v1/uploads/merges/{mid}/retry").json()
+    assert next(m for m in d["merges"] if m["id"] == mid)["status"] == "queued"
+    assert {i["id"]: i["state"] for i in d["items"]}[g] == "merging"
+    d = client.post(f"/api/v1/uploads/merges/{mid}/cancel").json()
+    assert next(m for m in d["merges"] if m["id"] == mid)["status"] == "canceled"
+    assert {i["id"]: i["state"] for i in d["items"]}[g] == "idle"
+    assert M.run_one() is False
+
+
 def test_image_edit_sends_screenshot_and_reference(tmp_path, monkeypatch):
     """Image 1 = screenshot, image 2 = reference; the prompt is sent unchanged."""
     import base64

@@ -132,16 +132,23 @@ def render_tick() -> bool:
 
 
 def download_tick() -> bool:
-    from ..jobs import downloads
-    return downloads.run_one()
+    """Link downloads first, then library merges (both one at a time)."""
+    from ..jobs import downloads, merges
+    return downloads.run_one() or merges.run_one()
 
 
 def _requeue_interrupted_downloads() -> None:
-    """A restart in the middle of a download: start it again."""
-    from ..models import LibraryDownload
+    """A restart in the middle of a download or merge: start it again."""
+    from ..models import LibraryDownload, LibraryMerge
     with session_scope() as db:
         for r in db.scalars(select(LibraryDownload).where(LibraryDownload.status == "downloading")):
             r.status, r.progress = "queued", 0.0
+        for m in db.scalars(select(LibraryMerge).where(LibraryMerge.status == "merging")):
+            m.status, m.progress = "queued", 0.0
+    from ..config import get_settings
+    for leftover in (get_settings().recordings_dir / "local_uploads").glob("mg_*.*"):
+        if leftover.name.endswith((".partial", ".txt")):      # half-written merge output
+            leftover.unlink(missing_ok=True)
 
 
 def main() -> None:
