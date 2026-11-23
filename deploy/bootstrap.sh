@@ -1,12 +1,11 @@
 #!/usr/bin/env bash
 # ASMR 自动生产与发布面板 —— 一键安装（交互式）
-#   主源：  bash <(curl -fsSL https://m.yaml.uk:18443/asmr/install.sh)
-#   备用源：bash <(curl -fsSL https://sui.yaml.uk:18443/asmr/install.sh)
+#   bash <(curl -fsSL https://auti.win/asmr/install.sh)
 # 询问绑定的域名、面板用户名、联系邮箱和密码，然后自动下载、校验并安装到 /opt/asmr-autopub。
 # 重复运行是安全的：保留已有的 .env、密钥和数据，可用于修复安装、换域名或重置管理员密码。
 set -Eeuo pipefail
 
-MIRRORS=(${ASMR_MIRRORS:-https://m.yaml.uk:18443/asmr https://sui.yaml.uk:18443/asmr})
+MIRRORS=(${ASMR_MIRRORS:-https://auti.win/asmr})
 DIR=${ASMR_DIR:-/opt/asmr-autopub}
 
 c_ok()   { printf '\033[32m✓\033[0m %s\n' "$*"; }
@@ -114,6 +113,10 @@ cd "$DIR"
 ASMR_ADMIN_PASSWORD_FILE="$PWFILE" ASMR_ADMIN_USER="$ADMIN_USER" ASMR_CONTACT_EMAIL="$CONTACT" bash deploy/install.sh --domain "$DOMAIN" --yes
 
 PORT=$(grep -E '^ADMIN_PORT=' .env | cut -d= -f2); PORT=${PORT:-8443}
+# the public origin follows the OAuth redirect URI (it carries the panel port when 443 is taken)
+CB=$(grep -E '^OAUTH_REDIRECT_URI=' .env | cut -d= -f2-)
+CB=${CB:-https://$DOMAIN/api/v1/oauth/youtube/callback}
+ORIGIN=${CB%/api/v1/oauth/youtube/callback}
 cat <<EOF
 
 ════════════════════════════════════════════════════════
@@ -125,13 +128,13 @@ cat <<EOF
  以后更新：面板 → 系统设置 → 版本更新 → 一键更新
 
  Google Cloud → Google Auth Platform → 品牌塑造（应用网域）填写：
-   应用首页：        https://$DOMAIN/home
-   隐私权政策链接：  https://$DOMAIN/privacy
-   服务条款链接：    https://$DOMAIN/terms
+   应用首页：        $ORIGIN/home
+   隐私权政策链接：  $ORIGIN/privacy
+   服务条款链接：    $ORIGIN/terms
    已获授权的网域：  $(echo "$DOMAIN" | awk -F. '{print $(NF-1)"."$NF}')
  客户端（Web 应用）填写：
-   JavaScript 来源： https://$DOMAIN
-   重定向 URI：      https://$DOMAIN/api/v1/oauth/youtube/callback
- 详细教程：https://$DOMAIN:$PORT/static/docs/youtube-oauth.html
+   JavaScript 来源： $ORIGIN
+   重定向 URI：      $CB
+ 详细教程：https://$DOMAIN:$PORT/static/docs/youtube-oauth.html?origin=$ORIGIN&redirect=$CB
 ════════════════════════════════════════════════════════
 EOF

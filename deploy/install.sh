@@ -40,20 +40,53 @@ c_ok "CPU ${CPUS} 核，内存 ${MEM_MB} MB，根分区可用 ${DISK_GB} GB"
 
 # ------------------------------------------------------------------ 2 ---
 step "检查端口占用（不会改动已有服务）"
-ADMIN_PORT=8443
-[[ -f .env ]] && ADMIN_PORT=$(grep -E '^ADMIN_PORT=' .env | cut -d= -f2 || echo 8443)
-for p in 80 443 "$ADMIN_PORT"; do
-  if ss -ltnH "sport = :$p" | grep -q .; then
-    owner=$(ss -ltnpH "sport = :$p" | sed -E 's/.*users:\(\("([^"]+)".*/\1/' | head -1)
-    if [[ "$owner" == "docker-proxy" ]] && docker ps --format '{{.Names}}' 2>/dev/null | grep -q '^asmr-caddy'; then
-      c_ok "端口 $p 已由本系统使用"
-    else
-      die "端口 $p 已被 ${owner:-其他程序} 占用。为避免影响已有服务，安装中止。请释放该端口或修改 .env 中的 ADMIN_PORT。"
-    fi
-  else
-    c_ok "端口 $p 空闲"
-  fi
+envget() { [[ -f .env ]] && grep -E "^$1=" .env | tail -1 | cut -d= -f2- || true; }
+# port_owner P -> "" (free), "self" (this system's Caddy) or the other program's name
+port_owner() {
+  ss -ltnH "sport = :$1" | grep -q . || { echo ""; return; }
+  local o; o=$(ss -ltnpH "sport = :$1" | sed -E 's/.*users:\(\("([^"]+)".*/\1/' | head -1)
+  if [[ "$o" == "docker-proxy" ]] && docker ps --format '{{.Names}}' 2>/dev/null | grep -q '^asmr-caddy'; then echo self
+  else echo "${o:-其他程序}"; fi
+}
+# a free port for a loopback-only mapping (the Caddy container still listens on 80/443 inside)
+local_port() {
+  local p o; for p in "$@"; do o=$(port_owner "$p"); [[ -z "$o" || "$o" == self ]] && { echo "$p"; return; }; done; echo "$1"
+}
+HTTP_BUSY=""; HTTPS_BUSY=""
+for p in 80 443; do
+  o=$(port_owner $p)
+  case "$o" in
+    "")   c_ok "端口 $p 空闲" ;;
+    self) c_ok "端口 $p 已由本系统使用" ;;
+    *)    c_warn "端口 $p 已被 $o 占用，不会改动它，本系统改用其他端口"
+          [[ $p == 80 ]] && HTTP_BUSY=$o || HTTPS_BUSY=$o ;;
+  esac
 done
+ADMIN_PORT=$(envget ADMIN_PORT); ADMIN_PORT=${ADMIN_PORT:-8443}
+o=$(port_owner "$ADMIN_PORT")
+if [[ -n "$o" && "$o" != self ]]; then
+  old_admin=$ADMIN_PORT; ADMIN_PORT=""
+  for p in 8443 9443 10443 18443 20443 28443 38443 48443; do
+    [[ -z "$(port_owner $p)" ]] && { ADMIN_PORT=$p; break; }
+  done
+  [[ -n "$ADMIN_PORT" ]] || die "端口 $old_admin 已被 $o 占用，备选端口也都被占用。请在 .env 中把 ADMIN_PORT 改成一个空闲端口后重新运行。"
+  c_warn "端口 $old_admin 已被 $o 占用，面板改用端口 $ADMIN_PORT"
+else
+  c_ok "面板端口 $ADMIN_PORT ${o:+已由本系统使用}${o:-空闲}"
+fi
+HTTP_PORT=80; HTTPS_PORT=443; ASMR_TLS=""
+[[ -n "$HTTP_BUSY" ]] && HTTP_PORT="127.0.0.1:$(local_port 18080 18081 18082)"
+[[ -n "$HTTPS_BUSY" ]] && HTTPS_PORT="127.0.0.1:$(local_port 18444 18445 18446)"
+if [[ -n "$HTTP_BUSY" && -n "$HTTPS_BUSY" ]]; then
+  # Let's Encrypt can only verify the domain on port 80 or 443
+  ASMR_TLS=local_certs
+  c_warn "80 和 443 都被占用，无法申请公开证书，将使用自签名证书：浏览器会提示“不安全”，点“高级 → 继续访问”即可使用。"
+  c_warn "以后释放 80 或 443 中任意一个后重新运行本脚本，即可自动换成正式证书。"
+elif [[ -n "$HTTP_BUSY" ]]; then
+  c_ok "HTTPS 证书将通过 443 端口验证（不需要 80 端口）"
+elif [[ -n "$HTTPS_BUSY" ]]; then
+  c_ok "HTTPS 证书将通过 80 端口验证；网页、OAuth 回调都使用端口 $ADMIN_PORT"
+fi
 
 # ------------------------------------------------------------------ 3 ---
 step "检查出站网络"
@@ -118,6 +151,25 @@ if [[ -n "${ASMR_CONTACT_EMAIL:-}" ]]; then
   if grep -q '^BRAND_CONTACT_EMAIL=' .env; then sed -i "s|^BRAND_CONTACT_EMAIL=.*|BRAND_CONTACT_EMAIL=$ASMR_CONTACT_EMAIL|" .env
   else printf 'BRAND_CONTACT_EMAIL=%s\n' "$ASMR_CONTACT_EMAIL" >> .env; fi
 fi
+# ports chosen in step 2 (default ports are written too, so a later re-run can switch back)
+envset() {
+  if grep -q "^$1=" .env; then sed -i "s|^$1=.*|$1=$2|" .env; else printf '%s=%s\n' "$1" "$2" >> .env; fi
+}
+grep -q '^HTTP_PORT=' .env || printf '\n# 80/443 被其他程序占用时，安装脚本会改成只在本机监听的端口\n' >> .env
+envset ADMIN_PORT "$ADMIN_PORT"
+envset HTTP_PORT "$HTTP_PORT"
+envset HTTPS_PORT "$HTTPS_PORT"
+envset ASMR_TLS "$ASMR_TLS"
+D=$(envget DOMAIN)
+# the public origin is the standard port, or the panel port while 443 belongs to another program
+if [[ -n "$HTTPS_BUSY" ]]; then ORIGIN="https://$D:$ADMIN_PORT"; else ORIGIN="https://$D"; fi
+pub=$(envget PUBLIC_BASE_URL)
+if [[ "$pub" =~ ^https://${D//./\\.}:[0-9]+/?$ ]]; then envset PUBLIC_BASE_URL "https://$D:$ADMIN_PORT"; fi
+cb=$(envget OAUTH_REDIRECT_URI)
+if [[ "$cb" =~ ^https://${D//./\\.}(:[0-9]+)?/api/v1/oauth/youtube/callback$ && "$cb" != "$ORIGIN/api/v1/oauth/youtube/callback" ]]; then
+  envset OAUTH_REDIRECT_URI "$ORIGIN/api/v1/oauth/youtube/callback"
+  c_warn "OAuth 回调地址已改为 $ORIGIN/api/v1/oauth/youtube/callback —— 如果已在 Google Cloud 填过旧地址，请同步修改"
+fi
 set -a; . ./.env; set +a
 if [[ ! -s secrets/master_key ]]; then
   # Fernet key = url-safe base64 of 32 random bytes
@@ -143,14 +195,19 @@ fi
 
 # ------------------------------------------------------------------ 7 ---
 step "防火墙"
+OPEN_PORTS=()
+[[ -z "$HTTP_BUSY" ]] && OPEN_PORTS+=(80)
+[[ -z "$HTTPS_BUSY" ]] && OPEN_PORTS+=(443)
+OPEN_PORTS+=("$ADMIN_PORT")
+OPEN_TXT=$(IFS=、; echo "${OPEN_PORTS[*]}")
 if command -v ufw >/dev/null && ufw status | grep -q "Status: active"; then
-  for p in 80 443 "$ADMIN_PORT"; do ufw allow "$p"/tcp >/dev/null; done
-  ufw allow 443/udp >/dev/null
-  c_ok "ufw 已放行 80/443/${ADMIN_PORT}"
+  for p in "${OPEN_PORTS[@]}"; do ufw allow "$p"/tcp >/dev/null; done
+  [[ -z "$HTTPS_BUSY" ]] && ufw allow 443/udp >/dev/null
+  c_ok "ufw 已放行 ${OPEN_TXT}"
 else
   c_ok "未启用 ufw"
 fi
-c_warn "如果 VPS 服务商有网页防火墙/安全组，请同时放行 TCP 80、443、${ADMIN_PORT}"
+c_warn "如果 VPS 服务商有网页防火墙/安全组，请同时放行 TCP ${OPEN_TXT}"
 
 # ------------------------------------------------------------------ 8 ---
 step "构建镜像（首次约 3–8 分钟）"
@@ -172,7 +229,7 @@ docker compose run --rm web migrate
 c_ok "数据库已就绪"
 
 step "启动网页与 HTTPS"
-docker run --rm -e DOMAIN="$DOMAIN" -v "$ROOT/deploy/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2 \
+docker run --rm -e DOMAIN="$DOMAIN" -e ASMR_TLS="${ASMR_TLS:-}" -v "$ROOT/deploy/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2 \
   caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null || die "Caddyfile 校验失败"
 docker compose up -d web caddy
 for i in $(seq 1 60); do
@@ -201,8 +258,11 @@ c_ok "已安装每日 03:30 数据库备份（保留 7 日 + 4 周）"
 
 step "检查 HTTPS"
 sleep 5
-for u in "https://${DOMAIN}/api/v1/healthz" "https://${DOMAIN}:${ADMIN_PORT}/api/v1/healthz"; do
-  code=$(curl -sS -m 30 -o /dev/null -w '%{http_code}' "$u" 2>/dev/null || echo 000)
+CHECK_URLS=("https://${DOMAIN}:${ADMIN_PORT}/api/v1/healthz")
+[[ -z "$HTTPS_BUSY" ]] && CHECK_URLS=("https://${DOMAIN}/api/v1/healthz" "${CHECK_URLS[@]}")
+CURL_K=(); [[ -n "${ASMR_TLS:-}" ]] && CURL_K=(-k)
+for u in "${CHECK_URLS[@]}"; do
+  code=$(curl -sS "${CURL_K[@]}" -m 30 -o /dev/null -w '%{http_code}' "$u" 2>/dev/null || echo 000)
   if [[ "$code" == "200" ]]; then c_ok "$u 可访问"; else c_warn "$u 暂不可访问（HTTP $code）。证书签发可能需要 1–2 分钟；查看：docker compose logs caddy"; fi
 done
 
@@ -211,14 +271,14 @@ cat <<EOF
 ────────────────────────────────────────────────────────
  安装完成。请在浏览器打开：
    ${PUBLIC_BASE_URL}
-   （或 https://${DOMAIN} ）
+   （或 ${ORIGIN} ）
  用管理员账号登录（未设置过时首次打开会要求创建），然后按“首次设置”清单完成配置。
  使用说明：${PUBLIC_BASE_URL}/static/docs/guide.html
- HTTPS 证书由 Caddy 自动申请，并在到期前自动续期（无需手动操作）。
+ $(if [[ -n "${ASMR_TLS:-}" ]]; then echo "80 和 443 被其他程序占用，当前是自签名证书（浏览器提示不安全属正常）。"; else echo "HTTPS 证书由 Caddy 自动申请，并在到期前自动续期（无需手动操作）。"; fi)
 
  Google Cloud Console 中填写：
    已获授权的重定向 URI： ${OAUTH_REDIRECT_URI}
-   已获授权的 JavaScript 来源： https://${DOMAIN}
+   已获授权的 JavaScript 来源： ${ORIGIN}
 
  常用命令（在 $ROOT 下执行）：
    docker compose --profile run ps          # 服务状态

@@ -294,31 +294,30 @@ Google Cloud 项目未通过 YouTube API 合规审核，API 上传的视频会�
 
 **状态**：v2.3.0 已提交（本地仓库 `D:\claude\douyinfabusmr-autopub`，分支 `main`）并发布到两个安装源；**香港 VPS 仍是 v2.2**（+ 黑屏修复 2b3118e），升级见下。
 
-### 12.1 安装源（两个，内容相同）
-| 源 | 地址 | 服务器上的目录 | 说明 |
+### 12.1 更新源（v2.13.2 起只有一个）
+| 地址 | 服务器 | 目录 | 说明 |
 | --- | --- | --- | --- |
-| 主源 | `https://m.yaml.uk:18443/asmr/` | 美国 VPS `/root/asmr-mirror`（挂载进 relay-caddy 的 `/srv/asmr`） | `mirror/setup-us.sh` 配置；Caddyfile 加了 `/asmr/*` |
-| 备用源 | `https://sui.yaml.uk:18443/asmr/` | sui VPS（154.201.81.115，宝塔 nginx）`/www/wwwroot/asmr-mirror` | `mirror/setup-backup.sh` 配置：独立 18443 server（`/www/server/panel/vhost/nginx/asmr-mirror.conf`）、certbot 证书（certbot.timer 自动续期，续期后重载宝塔 nginx）、每 10 分钟按主源 `MANIFEST.sha256` 同步（`/etc/cron.d/asmr-mirror-sync`） |
+| `https://auti.win/asmr/` | 64.83.19.162（Ubuntu 24.04，nginx） | `/var/www/asmr-mirror` | `mirror/setup-auti.sh` 配置：只在现有 auti.win 站点（`/etc/nginx/sites-available/auti-win`，原有站点 ops-manual-site）的 443 server 里加 `location ^~ /asmr/`；证书 `/etc/letsencrypt/live/auti.win`，certbot.timer 自动续期 |
 
-- sui.yaml.uk 原有站点（443，反代到 156.238.238.240:7777，Cloudflare Origin 证书）**未改动**；只在宝塔预留的 `well-known/sui.yaml.uk.conf` 里让 `/.well-known/acme-challenge/` 走本地目录。
-- 美国 VPS 根分区 97% 满（约 2.5 GB 可用），源码包约 4 MB，`make_release.sh` 只保留最近 3 个包。
+- 一键安装、一键更新（`deploy/updater.sh`、`backend/app/config.py` 的 `DEFAULT_MIRRORS`）都只用这个源。`deploy/upgrade.sh` 会删掉 `.env` 里仍指向旧源的 `UPDATE_MIRRORS`。
+- **旧源已停用**：`https://m.yaml.uk:18443/asmr/`（美国 VPS `/root/asmr-mirror`）和 `https://sui.yaml.uk:18443/asmr/`（sui VPS，每 10 分钟从主源同步）。最后发布到旧源的版本是 v2.13.2，作为过渡：已安装的面板从旧源升级到 2.13.2 后改用 auti.win。旧源停在 2.13.2，以后不再往旧源发布。`mirror/setup-us.sh`、`setup-backup.sh`、`sync-from-primary.sh` 仅作历史参考。
 
 一键安装命令（交互：域名、面板用户名、密码）：
 ```
-bash <(curl -fsSL https://m.yaml.uk:18443/asmr/install.sh)
-bash <(curl -fsSL https://sui.yaml.uk:18443/asmr/install.sh)   # 备用
+bash <(curl -fsSL https://auti.win/asmr/install.sh)
 ```
 
 ### 12.2 发布新版本
 1. 改代码 → 提交 → 改 `backend/app/version.py` 和 `CHANGELOG.md`（`## v<版本>` 段落是更新说明）→ 提交。
 2. `bash tools/make_release.sh ../release` → 生成 `D:\claude\douyinfabu
 elease\`（本地留存一份）。
-3. 把 release 目录内容上传到美国 `/root/asmr-mirror`（先传包，最后传 `latest.json` 和 `MANIFEST.sha256`）；备用源 10 分钟内自动同步，也可在 sui 上手动执行 `asmr-mirror-sync`。
-4. 各面板“系统设置 → 版本更新”即可看到新版本。
+3. 把 release 目录内容上传到 64.83.19.162 的暂存目录，`sha256sum -c` 校验后装进 `/var/www/asmr-mirror`（先放包，最后替换 `latest.json` 和 `MANIFEST.sha256`）。
+4. 同步更新说明文档：`frontend/docs/guide.html`（使用说明，随版本发布到面板和更新源）、`youtube-oauth.html`，以及本文件、README 中受影响的段落。
+5. 各面板“系统设置 → 版本更新”即可看到新版本。
 
 ### 12.3 一键更新机制
 - 面板 `POST /api/v1/system/update` 写 `run/update-request.json`（项目目录 `run/` 挂载到容器 `/run/asmr`，属主 10001）。
-- 宿主机 root cron `/etc/cron.d/asmr-updater` 每分钟运行 `deploy/updater.sh`：从 `UPDATE_MIRRORS`（.env，默认两个源）下载 → SHA-256 校验 → 覆盖代码（保留 .env、secrets、backups、run）→ `deploy/upgrade.sh`。状态与日志：`run/update-status.json`、`run/update.log`。
+- 宿主机 root cron `/etc/cron.d/asmr-updater` 每分钟运行 `deploy/updater.sh`：从 `UPDATE_MIRRORS`（.env，默认 `https://auti.win/asmr`）下载 → SHA-256 校验 → 覆盖代码（保留 .env、secrets、backups、run）→ `deploy/upgrade.sh`。状态与日志：`run/update-status.json`、`run/update.log`。
 - `deploy/install-updater.sh` 由 install.sh / upgrade.sh 调用（创建 run/、安装 cron）。
 
 ### 12.4 其他

@@ -1,4 +1,6 @@
 {
+	# "local_certs" (self-signed) when both 80 and 443 belong to another program
+	{$ASMR_TLS}
 	servers {
 		timeouts {
 			read_header 30s

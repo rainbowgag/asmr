@@ -81,12 +81,15 @@ services:
     image: caddy:2
     restart: unless-stopped
     ports:
-      - "80:80"
-      - "443:443"
-      - "443:443/udp"
+      # HTTP_PORT / HTTPS_PORT become 127.0.0.1:18080 / 127.0.0.1:18444 when another
+      # program already owns 80 / 443 (set by deploy/install.sh)
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"
+      - "${HTTPS_PORT:-443}:443/udp"
       - "${ADMIN_PORT:-8443}:8443"
     environment:
       DOMAIN: ${DOMAIN}
+      ASMR_TLS: ${ASMR_TLS:-}
     volumes:
       - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
