@@ -68,13 +68,35 @@ def _is_han(ch: str) -> bool:
 
 def detect_language(text: str) -> str | None:
     """The language a title is written in: any kana -> "ja", Chinese characters only -> "zh",
-    neither -> None.  The title language itself is decided by the title prompt."""
+    Latin letters only -> "en", nothing to go by -> None.  The title language itself is
+    decided by the title prompt."""
     t = unicodedata.normalize("NFKC", text or "")
     if any(_is_kana(c) for c in t):
         return "ja"
     if any(_is_han(c) for c in t):
         return "zh"
+    if sum(c.isascii() and c.isalpha() for c in t) >= 3:
+        return "en"
     return None
+
+
+# "标题为英文" / "英文为主" / "titles in English" ... -> the language the prompt asks for
+_LANG_WORDS = {"en": r"(?:英文|英语|English|english)", "ja": r"(?:日文|日语|日本語|Japanese|japanese)",
+               "zh": r"(?:简体中文|中文|汉语|Chinese|chinese)"}
+
+
+def prompt_language(prompt: str) -> str | None:
+    """The title language a prompt asks for, or None when it does not say.  Only explicit
+    instructions count ("标题为英文", "英文为主", "in English"), not words mentioned in passing
+    such as the "short_cover_text_ja" field; when several match, the first one wins."""
+    best: tuple[int, str] | None = None
+    for lang, w in _LANG_WORDS.items():
+        for pat in (rf"标题[^。；;\n]{{0,8}}?(?:为|用|是|使用|写成|采用)\s*{w}", rf"{w}(?:标题|为主)",
+                    rf"(?:用|使用|采用){w}(?:写|撰写|生成|创作)", rf"(?:titles?|written)\s+in\s+{w}"):
+            m = re.search(pat, prompt or "")
+            if m and (best is None or m.start() < best[0]):
+                best = (m.start(), lang)
+    return best[1] if best else None
 
 
 @dataclass
@@ -178,13 +200,26 @@ DEFAULT_FALLBACK_TEMPLATES_ZH = [
 ]
 
 
+# used when the prompt asks for English titles (or the channel's recent titles are English)
+DEFAULT_FALLBACK_TEMPLATES_EN = [
+    "{minutes} Minutes of {tags_en} ASMR for Deep Relaxation and Sleep | No.{n}",
+    "Relaxing {tags_en} Sounds to Unwind Before Bed | {minutes} Min ASMR #{n}",
+    "[{minutes} Min] Gentle {tags_en} ASMR for Study, Work and Sleep | Vol.{n}",
+    "Quiet Night {tags_en} ASMR | {minutes} Minutes of Calm Sounds #{n}",
+]
+
+
 def fallback_title(templates: list[str], tags_ja: list[str], tags_en: list[str], minutes: int,
                    number: int, history: list[str], policy: TitlePolicy, language: str = "ja") -> str:
     """Approved template + real tags + unique number.  Always returns something valid-length."""
     zh = language == "zh"
     tj = ("·" if zh else "・").join(tags_ja[:3]) or ("放松" if zh else "癒し")
     te = " ".join(tags_en[:3]) or "relaxing"
-    tpls = templates or (DEFAULT_FALLBACK_TEMPLATES_ZH if zh else DEFAULT_FALLBACK_TEMPLATES)
+    if language == "en":
+        te = " ".join(t.strip() for t in tags_en[:2] if t.strip()) or "Relaxing"
+        tpls = templates or DEFAULT_FALLBACK_TEMPLATES_EN
+    else:
+        tpls = templates or (DEFAULT_FALLBACK_TEMPLATES_ZH if zh else DEFAULT_FALLBACK_TEMPLATES)
     last = ""
     for k in range(len(tpls) * 3):
         tpl = tpls[(number + k) % len(tpls)]

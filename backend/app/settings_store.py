@@ -32,7 +32,9 @@ DEFAULT_COVER_PROMPT = (
     "不同任务保持风格一致，但以本次截图为准。"
 )
 
-DEFAULT_SHORTS_TITLE_PROMPT = (
+# the built-in Shorts title prompt up to v2.13.0 (always Japanese).  A panel still holding
+# exactly this text is treated as "no own Shorts prompt": Shorts follow the title prompt.
+LEGACY_SHORTS_TITLE_PROMPT = DEFAULT_SHORTS_TITLE_PROMPT = (
     "你是 ASMR YouTube Shorts 标题编辑。视频是 {clip_seconds} 秒的竖屏 ASMR 片段。请基于输入的真实标签生成 5 个不同候选标题。"
     "日文为主，简短有吸引力，目标 {target_min} 至 {target_max} 字符，不要超过 {hard_limit} 字符，不要写 #Shorts（程序会自动添加）。"
     "不要加入未提供的触发音、人物关系、医疗效果或内容承诺。"
@@ -62,6 +64,9 @@ DEFAULTS: dict[str, Any] = {
         "decision_mode": "rolling",        # rolling | after_stream
         "shortfall_policy": "wait",        # wait | short_after_end
         "short_min_seconds": 1800,
+        # each broadcast on its own: a finished broadcast that cannot make a video by itself
+        # is given up instead of being joined with the next one
+        "single_session": False,
         "cross_session": False,
         "record_segment_seconds": 900,
         "record_concurrency": 1,
@@ -168,7 +173,7 @@ DEFAULTS: dict[str, Any] = {
         "publish_slots": ["12:00", "18:00"],
         "title_target_min": 25,
         "title_target_max": 60,
-        "title_prompt": DEFAULT_SHORTS_TITLE_PROMPT,
+        "title_prompt": "",                # empty: the AI settings' title prompt + Shorts length rules
         "fallback_templates": [],
         "description": "{title}\n\n{hashtags} #Shorts #ASMR",
     },

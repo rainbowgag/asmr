@@ -192,6 +192,68 @@ def _plan_upload(db, job: Job, snap: dict) -> S.Outcome:
                              selection_sha256=sha256_file(wd / "selection.json"))
 
 
+INSUFFICIENT = "insufficient"     # Exclusion.reason: a broadcast given up for too little material
+
+
+def _session_ready(db, sess: RecordingSession) -> bool:
+    """Finished and fully checked: its usable material will not grow any more."""
+    if sess.status in ("active", "capped"):
+        return False
+    return db.scalar(select(MediaFile.id).where(
+        MediaFile.session_id == sess.id, MediaFile.status != "deleted",
+        (MediaFile.status.in_(["recording", "closed"])) | (MediaFile.vad_status == "pending")).limit(1)) is None
+
+
+def _pick_session(db, src: LiveSource, cands: list, pc: dict, buffer_us: int, after_stream: bool):
+    """pipeline.single_session: the material of one broadcast only, oldest first.
+
+    A finished broadcast whose speech-free material is not enough for a video (nor for
+    the shorter version, when that is allowed) is given up -- excluded for good -- so it
+    is never joined with the next broadcast.  Returns (candidates, usable µs, allow_short)
+    or an Outcome to wait."""
+    per: dict[int, int] = {}
+    for c in cands:
+        per[c.session_id] = per.get(c.session_id, 0) + (c.end_us - c.start_us)
+    short_us = int(pc.get("short_min_seconds", 1800)) * US
+    short_ok = pc.get("shortfall_policy") == "short_after_end"
+    waiting = None
+    for sess in db.scalars(select(RecordingSession).where(
+            RecordingSession.source_id == src.id, RecordingSession.is_upload.is_(False),
+            RecordingSession.status != "deleted").order_by(RecordingSession.started_at)):
+        have = per.get(sess.id, 0)
+        if db.scalar(select(Exclusion.id).where(Exclusion.session_id == sess.id,
+                                                Exclusion.reason == INSUFFICIENT).limit(1)):
+            continue
+        ready = _session_ready(db, sess)
+        if have >= buffer_us and (ready or not after_stream):
+            return [c for c in cands if c.session_id == sess.id], have, False
+        if not ready:
+            waiting = waiting or (sess, have)
+            continue
+        if short_ok and have >= short_us:
+            return [c for c in cands if c.session_id == sess.id], have, True
+        if not db.scalar(select(MediaFile.id).where(MediaFile.session_id == sess.id,
+                                                    MediaFile.status != "deleted").limit(1)):
+            continue            # nothing recorded (or already cleaned up): nothing to give up
+        # give it up for long videos (a zero-length marker: Shorts may still use its material)
+        db.add(Exclusion(session_id=sess.id, start_us=0, end_us=0, reason=INSUFFICIENT))
+        need = short_us if short_ok else buffer_us
+        log.info("source %s: broadcast %s given up (%.1f of %.0f min usable)", src.id, sess.id,
+                 have / US / 60, need / US / 60)
+        st = alerts.raise_alert(db, "material_discarded", "source", src.id,
+                           f"{sess.started_at.astimezone(ZoneInfo(get_settings().timezone)):%m-%d %H:%M} 开播的这场直播去掉讲话后"
+                           f"只有 {have / US / 60:.1f} 分钟可用素材，不够一条视频（需要 {need / US / 60:.0f} 分钟），已放弃，"
+                           "不会和下一场直播合并", severity="info", object_name=src.display_name,
+                           detail={"session_id": sess.id, "usable_minutes": round(have / US / 60, 1),
+                                   "action": "这一场不做长视频，等下一场直播"})
+        st.active, st.resolved_at = False, utcnow()   # a one-off notice: no reminders, nothing to fix
+    if waiting is not None:
+        sess, have = waiting
+        return S.Outcome.wait(300, f"本场直播素材：可用 {have / US / 60:.1f} 分钟，需要 {buffer_us / US / 60:.0f} 分钟"
+                                   "（只用同一场直播的素材，下播后不够就放弃这一场）")
+    return S.Outcome.wait(300, "等待下一场直播（只用同一场直播的素材）")
+
+
 def handle_waiting_material(job_id: int, hb) -> S.Outcome:
     with session_scope() as db:
         job = db.get(Job, job_id)
@@ -222,7 +284,7 @@ def handle_waiting_material(job_id: int, hb) -> S.Outcome:
                                       f"今天已合成 {made} 条长视频（每天 {cap} 条），明天再合成")
         pc = dict(snap.get("pipeline") or settings_store.get(db, "pipeline"))
         live_pc = settings_store.get(db, "pipeline")
-        for k in ("shortfall_policy", "short_min_seconds"):   # follow the current setting, also for waiting jobs
+        for k in ("shortfall_policy", "short_min_seconds", "single_session"):   # follow the current setting, also for waiting jobs
             pc[k] = live_pc.get(k, pc.get(k))
         target_us = int(pc["target_seconds"]) * US
         tiers = pc.get("selection_tiers", [300, 120, 60])
@@ -235,7 +297,14 @@ def handle_waiting_material(job_id: int, hb) -> S.Outcome:
         have = stats["usable_ge_min_us"]
 
         allow_short = False
-        if have < buffer_us:
+        if pc.get("single_session"):
+            # each broadcast on its own: never mix two broadcasts in one video; a finished
+            # broadcast that cannot make a video by itself is given up
+            picked = _pick_session(db, src, cands, pc, buffer_us, after_stream)
+            if isinstance(picked, S.Outcome):
+                return picked
+            cands, have, allow_short = picked
+        elif have < buffer_us:
             short_ok = (pc.get("shortfall_policy") == "short_after_end" and not live_now
                         and have >= int(pc.get("short_min_seconds", 1800)) * US)
             if not short_ok:
@@ -608,6 +677,21 @@ SHORTS_FALLBACK_ZH = [
 ]
 
 
+SHORTS_FALLBACK_EN = [
+    "{tags_en} ASMR in Seconds | Instant Relaxation No.{n}",
+    "Tingly {tags_en} Sounds for a Quick Break #{n}",
+    "A Little {tags_en} ASMR Before Bed | Vol.{n}",
+    "Can't Sleep? Try These {tags_en} Sounds #{n}",
+]
+SHORTS_FALLBACKS = {"ja": SHORTS_FALLBACK, "zh": SHORTS_FALLBACK_ZH, "en": SHORTS_FALLBACK_EN}
+# appended to the AI settings' title prompt for Shorts (when no own Shorts prompt is set)
+SHORTS_PROMPT_ADDENDUM = (
+    "\n\n【本次是 YouTube Shorts】视频是 {clip_seconds} 秒的竖屏 ASMR 片段。标题语言和风格按上面的要求，"
+    "但要更短、更抓人：目标 {target_min} 至 {target_max} 字符，不超过 {hard_limit} 字符。"
+    "不要写 #Shorts（程序会自动添加）。"
+)
+
+
 def _gen_title(job: Job, src: LiveSource, channel_id: int, short: bool = False) -> dict:
     from ..ai import providers as P
     with session_scope() as db:
@@ -616,19 +700,24 @@ def _gen_title(job: Job, src: LiveSource, channel_id: int, short: bool = False) 
             return {"title": existing.title, "cover_text": job.output.get("cover_text") or "", "source": existing.source}
         tcfg = settings_store.get(db, "title")
         aicfg = settings_store.get(db, "ai_text")
-        # the title prompt decides the language; the built-in fallback follows this channel's
-        # latest title (Japanese when there is none yet)
-        last = db.scalar(select(TitleRecord.title).where(TitleRecord.channel_id == channel_id)
-                         .order_by(TitleRecord.id.desc()).limit(1))
-        lang = T.detect_language(last or "") or "ja"
         if short:
             sh = settings_store.get(db, "shorts")
+            own = (sh.get("title_prompt") or "").strip()
+            # no own Shorts prompt (or the old built-in one): the AI settings' title prompt, so
+            # Shorts get the same language and style, plus what is different about a Short
+            prompt = own if own and own != settings_store.LEGACY_SHORTS_TITLE_PROMPT \
+                else aicfg["prompt"] + SHORTS_PROMPT_ADDENDUM
+            aicfg = {**aicfg, "prompt": prompt}
+        # the title prompt decides the language; when it does not say, the built-in fallback
+        # follows this channel's latest title (Japanese when there is none yet)
+        last = db.scalar(select(TitleRecord.title).where(TitleRecord.channel_id == channel_id)
+                         .order_by(TitleRecord.id.desc()).limit(1))
+        lang = T.prompt_language(aicfg.get("prompt") or "") or T.detect_language(last or "") or "ja"
+        if short:
             tcfg = {**tcfg, "target_min": int(sh.get("title_target_min", 25)),
                     "target_max": int(sh.get("title_target_max", 60)), "min_len": 10,
                     "hard_limit": int(tcfg["hard_limit"]) - len(SHORTS_SUFFIX),
-                    "fallback_templates": sh.get("fallback_templates") or (
-                        SHORTS_FALLBACK_ZH if lang == "zh" else SHORTS_FALLBACK)}
-            aicfg = {**aicfg, "prompt": sh.get("title_prompt") or aicfg["prompt"]}
+                    "fallback_templates": sh.get("fallback_templates") or SHORTS_FALLBACKS.get(lang, SHORTS_FALLBACK)}
         key = settings_store.get_secret(db, "ai_text_key")
         history = _title_history(db, channel_id, bool(tcfg.get("global_check")), int(tcfg.get("history_size", 100)))
         budget_ok = _ai_budget_ok(db, "text", aicfg)
@@ -642,14 +731,15 @@ def _gen_title(job: Job, src: LiveSource, channel_id: int, short: bool = False) 
                         content_tags=list(src.content_tags_ja or []) + list(src.content_tags_en or []))
     tags = list(src.content_tags_ja or []) + list(src.content_tags_en or [])
     report: list[dict] = []
-    if aicfg.get("enabled") and key and budget_ok and tags:
+    # no content tags (e.g. local uploads without tags) is fine: the prompt may choose the topic
+    if aicfg.get("enabled") and key and budget_ok:
         note = ("质检已确认成片无讲话，可以使用「囁きなし」「No Talking」。" if pol.no_talking_verified
                 else "不要使用「囁きなし」「無言」「No Talking」等无讲话承诺。")
         clip_s = round((job.output.get("plan") or {}).get("total_us", 18 * US) / US)
         try:
             prompt = aicfg["prompt"].format(
                 target_min=pol.target_min, target_max=pol.target_max, hard_limit=pol.hard_limit,
-                content_tags="、".join(tags), duration_minutes=minutes, clip_seconds=clip_s,
+                content_tags="、".join(tags) or "（无）", duration_minutes=minutes, clip_seconds=clip_s,
                 source_description=src.description or "（无）", no_talking_note=note)
         except (KeyError, IndexError, ValueError):
             prompt = None
@@ -834,7 +924,7 @@ def handle_generating(job_id: int, hb) -> S.Outcome:
     title_lang = T.detect_language(title_info["title"])
     meta = {"title": title_info["title"], "title_source": title_info["source"], "description": description,
             "tags": tags, "category_id": ch.category_id or "22",
-            "language": {"ja": "ja", "zh": "zh-Hans"}.get(title_lang) or yt.get("default_language", "ja"),
+            "language": {"ja": "ja", "zh": "zh-Hans", "en": "en"}.get(title_lang) or yt.get("default_language", "ja"),
             "made_for_kids": bool(yt.get("made_for_kids", False)), "thumbnail": None if is_short else thumb,
             "cover_text": title_info.get("cover_text", "")}
     _write_json_atomic(Path(job.work_dir) / "metadata.json", meta)

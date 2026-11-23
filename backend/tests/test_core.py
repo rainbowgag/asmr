@@ -159,7 +159,21 @@ def test_any_language_allowed_prompt_decides():
     assert t.check_title("Relaxing wood tapping sounds for deep sleep and study, sixty minutes long ASMR", [], POL).ok
     assert t.detect_language(GOOD) == "ja"
     assert t.detect_language("沉浸在哄睡助眠的声音里｜安静放松的睡前时光 ASMR") == "zh"
-    assert t.detect_language("Relaxing tapping ASMR・60 min") is None
+    assert t.detect_language("Relaxing tapping ASMR・60 min") == "en"
+    assert t.detect_language("60 / 2") is None
+
+
+def test_prompt_language():
+    """耳边: the title prompt said "标题为英文" but the fallback (and the Shorts) stayed Japanese."""
+    from app import settings_store
+    assert t.prompt_language("每次自由创作 5 个标题。标题为英文，保留 ASMR。short_cover_text_ja：自然日文封面短语") == "en"
+    assert t.prompt_language(settings_store.DEFAULT_TITLE_PROMPT) == "ja"          # 日文为主要语言
+    assert t.prompt_language(settings_store.LEGACY_SHORTS_TITLE_PROMPT) == "ja"
+    assert t.prompt_language("请用中文撰写标题") == "zh"
+    assert t.prompt_language("Write 5 titles in English.") == "en"
+    assert t.prompt_language("生成 5 个 ASMR 标题") is None
+    en = t.fallback_title([], ["哄睡"], ["deepsleep", "ear cleaning"], 60, 3, [], POL, language="en")
+    assert t.detect_language(en) == "en" and "deepsleep ear cleaning" in en and "60" in en and len(en) <= 100
 
 
 def test_length_and_chars():

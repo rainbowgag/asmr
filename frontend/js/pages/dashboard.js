@@ -48,12 +48,14 @@ function DurationSettings() {
   const [ws, setWs] = useState('20:00');
   const [sf, setSf] = useState('wait');
   const [smin, setSmin] = useState('5');
+  const [single, setSingle] = useState(false);
   useEffect(() => {
     get('/settings').then((s) => {
       const pc = s.settings.pipeline; setP(pc);
       setRec(String(pc.record_max_minutes || 0)); setTgt(String(Math.round(pc.target_seconds / 60 * 10) / 10));
       setMode(pc.record_mode || 'always'); setWs(pc.record_window_start || '20:00');
       setSf(pc.shortfall_policy || 'wait'); setSmin(String(Math.round((pc.short_min_seconds || 1800) / 60)));
+      setSingle(!!pc.single_session);
     }).catch(() => {});
   }, []);
   if (!p) return null;
@@ -64,7 +66,7 @@ function DurationSettings() {
     if (mode === 'window' && !/^([01]\d|2[0-3]):[0-5]\d$/.test(ws)) { toast('开始时间格式为 HH:MM，例如 20:00', 'err'); return; }
     const sm = Math.max(1, Number(smin) || 5);
     const body = { record_mode: mode, record_window_start: ws, record_max_minutes: r, target_seconds: target,
-      shortfall_policy: sf, short_min_seconds: Math.round(sm * 60),
+      shortfall_policy: sf, short_min_seconds: Math.round(sm * 60), single_session: single,
       material_buffer_seconds: Math.max(target, Math.round(target * 1.08)) };
     if (target < 300) body.selection_tiers = [...new Set([Math.min(300, target), Math.min(120, target), Math.min(60, target), 30].filter((x) => x <= target))].sort((a, b) => b - a);
     else body.selection_tiers = [300, 120, 60];
@@ -92,6 +94,10 @@ function DurationSettings() {
         <input class="num" style="width:90px" type="number" min="1" step="1" value=${smin} onInput=${(e) => setSmin(e.target.value)} /></label>`}
       <${Btn} kind="primary" onClick=${save}>保存<//>
     </div>
+    <label class="small" style="display:flex;gap:6px;align-items:center;cursor:pointer;margin-top:12px">
+      <input type="checkbox" checked=${single} onChange=${(e) => setSingle(e.target.checked)} />
+      每场直播单独制作：一场直播去掉讲话后不够一条成片${sf === 'short_after_end' ? `（也不够 ${smin || 5} 分钟）` : ''}，下播后就放弃这一场，不和下一场的素材合并</label>
+    ${single && html`<div class="muted small" style="margin:4px 0 0 22px">放弃时会发一条提示通知。被放弃的直播仍可用来截取 Shorts。修改后点“保存”生效。</div>`}
     <div class="muted small" style="margin-top:8px">${mode === 'window'
         ? `每天 ${ws}（北京时间）起，主播在播或之后开播就开始录；录满下面的时长上限或主播下播为止，过了午夜也不会中断。${ws} 之前开播的不录（当天 0 点重新计算）。`
         : '直播间一开播就自动开始录，下播自动停止。'}

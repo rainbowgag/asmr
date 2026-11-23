@@ -483,6 +483,78 @@ def test_shortfall_makes_shorter_video(world):
         settings_store.put(db, "pipeline", {"shortfall_policy": "wait", "short_min_seconds": 1800})
 
 
+def test_single_session_gives_up_short_broadcast(world):
+    """'每场直播单独制作': a finished broadcast without enough speech-free material is given
+    up (with a notice) instead of being joined with the next broadcast."""
+    from datetime import timedelta
+    from app import settings_store
+    from app.db import session_scope, utcnow
+    from app.jobs import handlers as H
+    from app.jobs import states as S
+    from app.models import AlertState, Exclusion, Job, LiveSource, MediaFile, RecordingSession
+    MIN = 60 * US
+    with session_scope() as db:
+        src = LiveSource(platform="douyin", room_id="single-session-test", url="https://live.douyin.com/1",
+                         display_name="单场测试", enabled=False, state="OFFLINE")
+        db.add(src)
+        db.flush()
+
+        def broadcast(hours_ago, minutes, status="ended", vad="done"):
+            s = RecordingSession(source_id=src.id, live_key=f"k{hours_ago}", started_at=utcnow() - timedelta(hours=hours_ago),
+                                 ended_at=utcnow(), status=status, run_count=1)
+            db.add(s)
+            db.flush()
+            db.add(MediaFile(source_id=src.id, session_id=s.id, run_no=0, seq=0, path=f"/nonexistent/{s.id}.ts",
+                             session_offset_us=0, duration_us=minutes * MIN, status="ok", vad_status=vad,
+                             width=540, height=960, closed_at=utcnow()))
+            db.flush()
+            return s.id
+        small, big = broadcast(30, 20), broadcast(5, 70)
+        tv = db.scalars(select(Job)).first().template_version_id
+        pc = {**settings_store.get(db, "pipeline"), "target_seconds": 3600, "material_buffer_seconds": 3900,
+              "selection_tiers": [300, 120, 60], "shortfall_policy": "wait", "single_session": True}
+        j = Job(source_id=src.id, channel_id=None, stage=S.WAITING_MATERIAL, kind="long", template_version_id=tv,
+                config_snapshot={"pipeline": pc}, output={})
+        db.add(j)
+        db.flush()
+        jid, sid = j.id, src.id
+        settings_store.put(db, "pipeline", {"single_session": True})
+    try:
+        out = H.handle_waiting_material(jid, None)
+        assert out.next_stage == S.PLANNED, out.note
+        assert {p["session_id"] for p in out.output["plan"]["pieces"]} == {big}     # never mixed
+        assert out.output["plan"]["total_us"] >= 59 * MIN
+        with session_scope() as db:
+            assert db.scalar(select(Exclusion).where(Exclusion.session_id == small, Exclusion.reason == H.INSUFFICIENT))
+            assert db.scalar(select(Exclusion).where(Exclusion.session_id == big, Exclusion.reason == H.INSUFFICIENT)) is None
+            st = db.get(AlertState, f"material_discarded:source:{sid}")
+            assert st is not None and not st.active and "20.0 分钟" in st.summary
+            # a broadcast still being analysed is waited for, not given up
+            db.get(Job, jid).hold = S.CANCELED
+            for r in db.scalars(select(H.RangeReservation).where(H.RangeReservation.job_id == jid)):
+                r.state = "released"
+            s3 = RecordingSession(source_id=sid, live_key="k3", started_at=utcnow(), ended_at=utcnow(), status="ended",
+                                  run_count=1)
+            db.add(s3)
+            db.flush()
+            db.add(MediaFile(source_id=sid, session_id=s3.id, run_no=0, seq=0, path="/nonexistent/x.ts",
+                             session_offset_us=0, duration_us=10 * MIN, status="ok", vad_status="pending", closed_at=utcnow()))
+            db.get(RecordingSession, big).status = "deleted"
+            j2 = Job(source_id=sid, channel_id=None, stage=S.WAITING_MATERIAL, kind="long", template_version_id=tv,
+                     config_snapshot={"pipeline": pc}, output={})
+            db.add(j2)
+            db.flush()
+            j2id, s3id = j2.id, s3.id
+        out = H.handle_waiting_material(j2id, None)
+        assert out.wait_s and "本场直播素材" in out.note, out.note
+        with session_scope() as db:
+            assert db.scalar(select(Exclusion).where(Exclusion.session_id == s3id)) is None
+            db.get(Job, j2id).hold = S.CANCELED
+    finally:
+        with session_scope() as db:
+            settings_store.put(db, "pipeline", {"single_session": False})
+
+
 def test_source_can_keep_speech(world):
     """With the source's speech-removal switch off, talking stays in the usable material."""
     from app.core import intervals as iv

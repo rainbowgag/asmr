@@ -34,6 +34,7 @@ KIND_LABEL = {
     "ai_blocked": "AI 调用受阻",
     "remote_unknown": "上传结果无法确认",
     "material_short": "素材不足",
+    "material_discarded": "直播素材不足，已放弃这一场",
     "service_down": "后台服务停止",
     "quota": "YouTube 配额耗尽",
     "smtp_test": "测试邮件",
@@ -52,6 +53,8 @@ SUGGESTION = {
     "ai_blocked": "在“AI 设置”检查密钥、余额与预算；备用标题/封面已自动启用（如允许）。",
     "remote_unknown": "到 YouTube Studio 核对是否已有该视频，然后在任务页选择“已存在”或“重新上传”。",
     "quota": "等待配额在太平洋时间午夜重置，系统会自动继续。",
+    "material_discarded": "无需处理，下一场直播会单独制作。如果经常不够，可以在首页“录制设置”里把每条成片时长调短，"
+                          "或改成“下播后有多少做多少”；不想放弃的话，关闭“只用同一场直播的素材”。",
     "service_down": "在服务器执行 docker compose ps 检查服务状态。",
 }
 

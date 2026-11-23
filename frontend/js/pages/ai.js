@@ -237,15 +237,15 @@ export function AISettings() {
         <${Switch} checked=${title.global_check} onChange=${(v) => setTitle({ ...title, global_check: v })} label="跨频道全局查重" />
         <${Switch} checked=${title.allow_no_talking_claim_when_qc_passes} onChange=${(v) => setTitle({ ...title, allow_no_talking_claim_when_qc_passes: v })} label="质检确认无讲话时允许使用「囁きなし / No Talking」" />
       </div>
-      <${Field} label="备用标题模板（每行一个）" hint="AI 不可用或标题都不合格时使用。可用 {tags_ja} {tags_en} {minutes} {n}；留空使用内置模板（跟随最近标题的语言，用日文或中文）">
+      <${Field} label="备用标题模板（每行一个）" hint="AI 不可用或标题都不合格时使用。可用 {tags_ja} {tags_en} {minutes} {n}；留空使用内置模板（语言跟随标题提示词，例如写了“标题为英文”就用英文模板；没写时跟随最近的标题）">
         <textarea value=${(title.fallback_templates || []).join('\n')} onInput=${(e) => setTitle({ ...title, fallback_templates: e.target.value.split('\n').map((x) => x.trim()).filter(Boolean) })} /><//>
       ${shorts && html`<h3 style="margin:16px 0 8px">Shorts 标题</h3>
       <div class="fields-3">
         <${Field} label="Shorts 目标最短（字符）"><input type="number" value=${shorts.title_target_min} onInput=${(e) => setShorts({ ...shorts, title_target_min: +e.target.value })} /><//>
         <${Field} label="Shorts 目标最长（字符）"><input type="number" value=${shorts.title_target_max} onInput=${(e) => setShorts({ ...shorts, title_target_max: +e.target.value })} /><//>
       </div>
-      <${Field} label="Shorts 标题提示词" hint="Shorts（短视频）用这个提示词生成标题，不用上面文字接口里的标题提示词。可用变量：{clip_seconds} {content_tags} {source_description} {target_min} {target_max} {hard_limit} {no_talking_note}">
-        <textarea style="min-height:110px" value=${shorts.title_prompt} onInput=${(e) => setShorts({ ...shorts, title_prompt: e.target.value })} /><//>`}
+      <${Field} label="Shorts 标题提示词（可留空）" hint="留空（推荐）：Shorts 沿用上面文字接口里的标题提示词，语言和风格一致，只自动改成 Shorts 的长度。只有想让 Shorts 用完全不同的写法时才填写。可用变量：{clip_seconds} {content_tags} {source_description} {target_min} {target_max} {hard_limit} {no_talking_note}">
+        <textarea style="min-height:110px" value=${shorts.title_prompt} placeholder="留空：沿用上面的标题提示词" onInput=${(e) => setShorts({ ...shorts, title_prompt: e.target.value })} /><//>`}
       <${Btn} kind="primary" onClick=${async () => { await put('/settings/title', title); if (shorts) await put('/settings/shorts', shorts); toast('已保存', 'ok'); }}>保存标题规则<//>
     </div>
     <div class="card"><h2>调用记录<span class="spacer"></span>${reqs.data && html`<span class="muted small">近 24 小时：文字 $${(reqs.data.spend_24h.text || 0).toFixed(2)} · 图片 $${(reqs.data.spend_24h.image || 0).toFixed(2)}</span>`}</h2>

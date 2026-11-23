@@ -103,7 +103,7 @@ const settings = {
   settings: {
     setup_completed: false, auto_run: true, auto_publication: false, global_pause: false,
     pipeline: { target_seconds: 3600, material_buffer_seconds: 3900, selection_tiers: [300, 120, 60], max_segments: 30, speech_pad_s: 0.7,
-      decision_mode: 'rolling', shortfall_policy: 'wait', short_min_seconds: 1800, record_segment_seconds: 900, record_max_minutes: 0, max_pending_jobs: 2 },
+      decision_mode: 'rolling', shortfall_policy: 'wait', short_min_seconds: 1800, single_session: true, record_segment_seconds: 900, record_max_minutes: 0, max_pending_jobs: 2 },
     vad: { threshold: 0.5, neg_threshold_delta: 0.15, min_speech_ms: 90, min_silence_ms: 120 },
     shorts: { enabled: false, per_day: 2, clip_seconds: 18, lookback_days: 3, publish_slots: ['12:00', '18:00'] },
     encode: { preset: 'veryfast', crf: 21, fps: 30, gop: 60, audio_bitrate: '192k', threads: 0 },

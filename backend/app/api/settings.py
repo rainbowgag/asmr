@@ -132,6 +132,8 @@ def _validate(key: str, v: dict) -> None:
 @router.get("/settings")
 def get_settings_all(db: Session = Depends(get_db), u: User = Depends(current_user)):
     s = settings_store.get_all(db)
+    if (s.get("shorts") or {}).get("title_prompt", "").strip() == settings_store.LEGACY_SHORTS_TITLE_PROMPT:
+        s["shorts"] = {**s["shorts"], "title_prompt": ""}   # shown as "follow the title prompt"
     return {"settings": s, "secrets": settings_store.secret_status(db),
             "env": {"public_base_url": get_settings().public_base_url,
                     "oauth_redirect_uri": get_settings().oauth_redirect_uri,
@@ -476,8 +478,10 @@ def put_setting(key: str, value: dict, db: Session = Depends(get_db), u: User = 
     if key not in EDITABLE:
         raise APIError(404, "not_found", "未知设置项")
     _validate(key, value)
+    if key == "shorts" and (value.get("title_prompt") or "").strip() == settings_store.LEGACY_SHORTS_TITLE_PROMPT:
+        value["title_prompt"] = ""          # the old built-in prompt: follow the title prompt instead
     settings_store.put(db, key, value)
-    nulls = {k: None for k, v in value.items() if v is None}
+    nulls ={k: None for k, v in value.items() if v is None}
     if nulls:                      # the deep merge ignores None: clear those fields explicitly
         settings_store.replace(db, key, nulls)
     audit(db, u, "settings", key, "update", value)
