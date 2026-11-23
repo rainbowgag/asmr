@@ -72,12 +72,19 @@ if [[ -n "$o" && "$o" != self ]]; then
   [[ -n "$ADMIN_PORT" ]] || die "端口 $old_admin 已被 $o 占用，备选端口也都被占用。请在 .env 中把 ADMIN_PORT 改成一个空闲端口后重新运行。"
   c_warn "端口 $old_admin 已被 $o 占用，面板改用端口 $ADMIN_PORT"
 else
-  c_ok "面板端口 $ADMIN_PORT ${o:+已由本系统使用}${o:-空闲}"
+  if [[ -n "$o" ]]; then c_ok "面板端口 $ADMIN_PORT 已由本系统使用"; else c_ok "面板端口 $ADMIN_PORT 空闲"; fi
 fi
-HTTP_PORT=80; HTTPS_PORT=443; ASMR_TLS=""
+HTTP_PORT=80; HTTPS_PORT=443; ASMR_TLS=""; ASMR_SITE_TLS=""; ASMR_CERT_DIR=""
 [[ -n "$HTTP_BUSY" ]] && HTTP_PORT="127.0.0.1:$(local_port 18080 18081 18082)"
 [[ -n "$HTTPS_BUSY" ]] && HTTPS_PORT="127.0.0.1:$(local_port 18444 18445 18446)"
-if [[ -n "$HTTP_BUSY" && -n "$HTTPS_BUSY" ]]; then
+# the domain is known only after .env exists on a re-run; on a first run it comes from --domain
+CERT_DOMAIN=${DOMAIN_ARG:-$(envget DOMAIN)}
+if [[ -n "$HTTP_BUSY" && -n "$HTTPS_BUSY" && -n "$CERT_DOMAIN" && -s "/etc/letsencrypt/live/$CERT_DOMAIN/fullchain.pem" ]]; then
+  # the program on 80/443 (usually nginx + certbot) already keeps a valid certificate for this domain
+  ASMR_CERT_DIR=/etc/letsencrypt
+  ASMR_SITE_TLS="tls /certs/live/$CERT_DOMAIN/fullchain.pem /certs/live/$CERT_DOMAIN/privkey.pem"
+  c_ok "80 和 443 都被占用，使用本机已有的 $CERT_DOMAIN 正式证书（certbot 续期后自动重启 Caddy 生效）"
+elif [[ -n "$HTTP_BUSY" && -n "$HTTPS_BUSY" ]]; then
   # Let's Encrypt can only verify the domain on port 80 or 443
   ASMR_TLS=local_certs
   c_warn "80 和 443 都被占用，无法申请公开证书，将使用自签名证书：浏览器会提示“不安全”，点“高级 → 继续访问”即可使用。"
@@ -160,6 +167,16 @@ envset ADMIN_PORT "$ADMIN_PORT"
 envset HTTP_PORT "$HTTP_PORT"
 envset HTTPS_PORT "$HTTPS_PORT"
 envset ASMR_TLS "$ASMR_TLS"
+envset ASMR_SITE_TLS "\"$ASMR_SITE_TLS\""
+envset ASMR_CERT_DIR "$ASMR_CERT_DIR"
+HOOK=/etc/letsencrypt/renewal-hooks/deploy/asmr-caddy.sh
+if [[ -n "$ASMR_CERT_DIR" ]]; then
+  mkdir -p "$(dirname "$HOOK")"
+  printf '#!/bin/sh\n# ASMR 面板复用本机证书：certbot 续期后重启 Caddy 读入新证书\ncd %s && docker compose restart caddy >/dev/null 2>&1 || true\n' "$ROOT" > "$HOOK"
+  chmod 755 "$HOOK"
+else
+  rm -f "$HOOK"
+fi
 D=$(envget DOMAIN)
 # the public origin is the standard port, or the panel port while 443 belongs to another program
 if [[ -n "$HTTPS_BUSY" ]]; then ORIGIN="https://$D:$ADMIN_PORT"; else ORIGIN="https://$D"; fi
@@ -229,7 +246,8 @@ docker compose run --rm web migrate
 c_ok "数据库已就绪"
 
 step "启动网页与 HTTPS"
-docker run --rm -e DOMAIN="$DOMAIN" -e ASMR_TLS="${ASMR_TLS:-}" -v "$ROOT/deploy/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2 \
+docker run --rm -e DOMAIN="$DOMAIN" -e ASMR_TLS="${ASMR_TLS:-}" -e ASMR_SITE_TLS="${ASMR_SITE_TLS:-}" \
+  -v "${ASMR_CERT_DIR:-$ROOT/deploy}:/certs:ro" -v "$ROOT/deploy/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2 \
   caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null || die "Caddyfile 校验失败"
 docker compose up -d web caddy
 for i in $(seq 1 60); do
@@ -274,7 +292,7 @@ cat <<EOF
    （或 ${ORIGIN} ）
  用管理员账号登录（未设置过时首次打开会要求创建），然后按“首次设置”清单完成配置。
  使用说明：${PUBLIC_BASE_URL}/static/docs/guide.html
- $(if [[ -n "${ASMR_TLS:-}" ]]; then echo "80 和 443 被其他程序占用，当前是自签名证书（浏览器提示不安全属正常）。"; else echo "HTTPS 证书由 Caddy 自动申请，并在到期前自动续期（无需手动操作）。"; fi)
+ $(if [[ -n "${ASMR_TLS:-}" ]]; then echo "80 和 443 被其他程序占用，当前是自签名证书（浏览器提示不安全属正常）。"; elif [[ -n "${ASMR_CERT_DIR:-}" ]]; then echo "使用本机 certbot 的正式证书，由 certbot 自动续期，续期后自动重启 Caddy。"; else echo "HTTPS 证书由 Caddy 自动申请，并在到期前自动续期（无需手动操作）。"; fi)
 
  Google Cloud Console 中填写：
    已获授权的重定向 URI： ${OAUTH_REDIRECT_URI}

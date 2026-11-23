@@ -2,6 +2,11 @@
 	# "local_certs" (self-signed) when both 80 and 443 belong to another program
 	{$ASMR_TLS}
 	servers {
+		# plain http://DOMAIN:8443 gets a redirect to https instead of a 400 page
+		listener_wrappers {
+			http_redirect
+			tls
+		}
 		timeouts {
 			read_header 30s
 			idle 5m
@@ -10,6 +15,9 @@
 }
 
 (app) {
+	# "tls /certs/live/DOMAIN/fullchain.pem /certs/live/DOMAIN/privkey.pem" when 80/443 belong to
+	# another program but this host already has a certbot certificate for the domain
+	{$ASMR_SITE_TLS}
 	request_body {
 		max_size 20GB
 	}

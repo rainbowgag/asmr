@@ -1,5 +1,11 @@
 # 更新记录
 
+## v2.13.4
+
+- 在浏览器里输入 `http://域名:8443` 时会自动跳转到 https。以前只显示一行 “Client sent an HTTP request to an HTTPS server”，看起来像打不开。
+- 安装：80 和 443 都被其他程序占用时，如果本机已经有 certbot 为这个域名签发的正式证书，就直接使用它（不再用自签名证书，浏览器不会提示不安全）。certbot 续期后会自动重启 Caddy，读入新证书。
+- 使用说明同步更新。
+
 ## v2.13.3
 
 - 更新源改为 `https://1.ylove.cc/asmr`（一键安装：`bash <(curl -fsSL https://1.ylove.cc/asmr/install.sh)`）。2.13.2 使用的 auti.win 有时连到另一台服务器，检查或下载更新会失败。已安装的面板升级到本版本后自动改用新更新源，不需要手动设置。

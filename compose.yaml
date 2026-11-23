@@ -90,8 +90,11 @@ services:
     environment:
       DOMAIN: ${DOMAIN}
       ASMR_TLS: ${ASMR_TLS:-}
+      ASMR_SITE_TLS: ${ASMR_SITE_TLS:-}
     volumes:
       - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      # /etc/letsencrypt when an existing certbot certificate is reused (see install.sh)
+      - ${ASMR_CERT_DIR:-./deploy}:/certs:ro
       - caddy_data:/data
       - caddy_config:/config
     depends_on:
