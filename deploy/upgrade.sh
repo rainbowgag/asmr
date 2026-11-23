@@ -4,9 +4,9 @@
 # （面板“版本更新”的一键更新由 deploy/updater.sh 调用本脚本）
 set -euo pipefail
 cd "$(dirname "$0")/.."
-# v2.13.2: the update source moved to auti.win; drop a pinned list that still names the old mirrors
-if grep -qE '^UPDATE_MIRRORS=.*(m|sui)\.yaml\.uk' .env; then
-  sed -i -E '/^UPDATE_MIRRORS=/d' .env && echo "更新源已改为 https://auti.win/asmr"
+# v2.13.3: the update source is 1.ylove.cc; drop a pinned list that still names a retired mirror
+if grep -qE '^UPDATE_MIRRORS=.*((m|sui)\.yaml\.uk|auti\.win)' .env; then
+  sed -i -E '/^UPDATE_MIRRORS=/d' .env && echo "更新源已改为 https://1.ylove.cc/asmr"
 fi
 set -a; . ./.env; set +a
 bash deploy/install-updater.sh

@@ -29,7 +29,7 @@ def _bool(name: str, default: bool) -> bool:
     return v.strip().lower() in ("1", "true", "yes", "on")
 
 
-DEFAULT_MIRRORS = ("https://auti.win/asmr",)
+DEFAULT_MIRRORS = ("https://1.ylove.cc/asmr",)
 
 
 @dataclass(frozen=True)

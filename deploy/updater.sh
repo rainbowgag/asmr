@@ -14,7 +14,7 @@ touch "$RUN/updater.heartbeat"
 exec 9>"$RUN/.update.lock"
 flock -n 9 || exit 0
 
-DEFAULT_MIRRORS="https://auti.win/asmr"
+DEFAULT_MIRRORS="https://1.ylove.cc/asmr"
 MIRRORS=$(grep -E '^UPDATE_MIRRORS=' "$ROOT/.env" 2>/dev/null | cut -d= -f2- | tr -d '"' || true)
 MIRRORS=${MIRRORS:-$DEFAULT_MIRRORS}
 FROM=$(sed -nE 's/^__version__ = "([^"]+)".*/\1/p' "$ROOT/backend/app/version.py" 2>/dev/null)

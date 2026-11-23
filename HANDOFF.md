@@ -297,14 +297,16 @@ Google Cloud 项目未通过 YouTube API 合规审核，API 上传的视频会�
 ### 12.1 更新源（v2.13.2 起只有一个）
 | 地址 | 服务器 | 目录 | 说明 |
 | --- | --- | --- | --- |
-| `https://auti.win/asmr/` | 64.83.19.162（Ubuntu 24.04，nginx） | `/var/www/asmr-mirror` | `mirror/setup-auti.sh` 配置：只在现有 auti.win 站点（`/etc/nginx/sites-available/auti-win`，原有站点 ops-manual-site）的 443 server 里加 `location ^~ /asmr/`；证书 `/etc/letsencrypt/live/auti.win`，certbot.timer 自动续期 |
+| `https://1.ylove.cc/asmr/` | 64.83.19.162（Ubuntu 24.04，nginx） | `/var/www/asmr-mirror` | `mirror/setup-mirror.sh` 配置：独立 nginx 站点 `/etc/nginx/sites-available/asmr-mirror`（只响应 1.ylove.cc）；证书 `/etc/letsencrypt/live/1.ylove.cc`（certbot webroot，certbot.timer 自动续期，续期后重载 nginx） |
+
+- 同一台机器上的 auti.win 站点（ops-manual-site）不是本系统的。v2.13.2 曾短暂用 `https://auti.win/asmr/` 作更新源，但 auti.win 还有一条指向 154.9.240.96 的 A 记录，约一半请求 404，所以 v2.13.3 改用 1.ylove.cc。auti.win 站点里的 `location ^~ /asmr/`（指向同一目录）**保留**，让已升到 2.13.2 的面板仍能更新到 2.13.3（运气不好时重试一次即可）。
 
 - 一键安装、一键更新（`deploy/updater.sh`、`backend/app/config.py` 的 `DEFAULT_MIRRORS`）都只用这个源。`deploy/upgrade.sh` 会删掉 `.env` 里仍指向旧源的 `UPDATE_MIRRORS`。
-- **旧源已停用**：`https://m.yaml.uk:18443/asmr/`（美国 VPS `/root/asmr-mirror`）和 `https://sui.yaml.uk:18443/asmr/`（sui VPS，每 10 分钟从主源同步）。最后发布到旧源的版本是 v2.13.2，作为过渡：已安装的面板从旧源升级到 2.13.2 后改用 auti.win。旧源停在 2.13.2，以后不再往旧源发布。`mirror/setup-us.sh`、`setup-backup.sh`、`sync-from-primary.sh` 仅作历史参考。
+- **旧源已停用**：`https://m.yaml.uk:18443/asmr/`（美国 VPS `/root/asmr-mirror`）和 `https://sui.yaml.uk:18443/asmr/`（sui VPS，每 10 分钟从主源同步）。最后发布到旧源的版本是 v2.13.3，作为过渡：已安装的面板从旧源升级到 2.13.3 后改用 1.ylove.cc。旧源停在 2.13.3，以后不再往旧源发布。`mirror/setup-us.sh`、`setup-backup.sh`、`sync-from-primary.sh` 仅作历史参考。
 
 一键安装命令（交互：域名、面板用户名、密码）：
 ```
-bash <(curl -fsSL https://auti.win/asmr/install.sh)
+bash <(curl -fsSL https://1.ylove.cc/asmr/install.sh)
 ```
 
 ### 12.2 发布新版本
@@ -317,7 +319,7 @@ elease\`（本地留存一份）。
 
 ### 12.3 一键更新机制
 - 面板 `POST /api/v1/system/update` 写 `run/update-request.json`（项目目录 `run/` 挂载到容器 `/run/asmr`，属主 10001）。
-- 宿主机 root cron `/etc/cron.d/asmr-updater` 每分钟运行 `deploy/updater.sh`：从 `UPDATE_MIRRORS`（.env，默认 `https://auti.win/asmr`）下载 → SHA-256 校验 → 覆盖代码（保留 .env、secrets、backups、run）→ `deploy/upgrade.sh`。状态与日志：`run/update-status.json`、`run/update.log`。
+- 宿主机 root cron `/etc/cron.d/asmr-updater` 每分钟运行 `deploy/updater.sh`：从 `UPDATE_MIRRORS`（.env，默认 `https://1.ylove.cc/asmr`）下载 → SHA-256 校验 → 覆盖代码（保留 .env、secrets、backups、run）→ `deploy/upgrade.sh`。状态与日志：`run/update-status.json`、`run/update.log`。
 - `deploy/install-updater.sh` 由 install.sh / upgrade.sh 调用（创建 run/、安装 cron）。
 
 ### 12.4 其他
