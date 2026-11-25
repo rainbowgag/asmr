@@ -140,10 +140,16 @@ echo '新密码' | docker compose exec -T web python -m app.run set-admin 用户
 <p>首次安装时证书签发需要 1–2 分钟。仍然失败时检查：域名 A 记录是否指向本机、是否开启了 Cloudflare 代理、80/443 是否在安全组放行。日志：<code>docker compose logs caddy</code>。</p>
 <h3>视频上传后一直是私享</h3>
 <p>Google Cloud 项目未通过 YouTube API 审核时，API 上传的视频会被锁定为私享。见 <a href="youtube-oauth.html#s8">授权教程的常见错误</a>。</p>
+<p>刚设为公开时，YouTube 有时要过一两分钟才显示“公开”。系统会在约 3–4 分钟内反复核对，期间任务页显示“已请求公开，等待 YouTube 确认”，确认后才标记为已发布。一直不是公开时才提示“视频无法设为公开”。</p>
+<h3>任务提示“视频已在 YouTube 上被删除”</h3>
+<p>视频上传后，在 YouTube Studio 里被删除或被 YouTube 移除，系统就会停在这一步并发邮件提醒。如果是 YouTube 删除的，频道的 Google 账号邮箱或 Studio 通知里一般会写原因。</p>
+<p>如果要再发一次，打开该任务，点右上角的<b>重新上传</b>。系统会先向 YouTube 核对，确认真的查不到这个视频后，再用原来的成片（标题、描述、封面不变）重新上传，然后照常公开。YouTube 上还能查到的视频不会被重复上传。成片已被存储清理删除时无法重新上传。</p>
+<h3>无法设置自定义封面</h3>
+<p>新频道要先完成手机验证才能上传自定义封面，在此之前视频使用 YouTube 自动截取的封面。用频道的 Google 账号打开 <code>https://www.youtube.com/verify</code> 完成验证后，在任务页点“重新设置封面”。</p>
 <h3>一键更新按钮是灰色的</h3>
 <p>“更新程序”显示“未检测到”时，在服务器执行一次 <code>bash deploy/upgrade.sh</code>（会安装更新程序）。已是最新版本时按钮也是灰色。</p>
 <h3>安装命令下载失败</h3>
-<p>换用备用源的命令。两个源的内容完全相同，每次发布新版本都会同时更新。</p>
+<p>先确认服务器能访问 <code>https://1.ylove.cc/asmr/latest.json</code>（例如 <code>curl -I https://1.ylove.cc/asmr/latest.json</code>）。2.13.3 起只有这一个更新源，旧的备用源已停用。</p>
 </main>
 </body>
 </html>

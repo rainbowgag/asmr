@@ -230,6 +230,20 @@ crontab -l                                           # 每周一 04:17 重启 re
 
 Google Cloud 项目未通过 YouTube API 合规审核，API 上传的视频会被 YouTube 锁定为私享。"自动公开"的代码已经写好，但要等审核通过才能真正公开。需要用户提交 https://support.google.com/youtube/contact/yt_api_form。#8–#10 状态 READY_PRIVATE 即与此有关。
 
+v2.13.5 起，`handle_processing` 不再只读一次就判断视频被锁成私享：设为公开后如果还读不到 public，就在 `remote_status.public_requested` 里计数，每 60 s 再核对一次，共 `PUBLIC_CONFIRM_CHECKS=4` 次，之后才走 `_lock_private`。起因是 1.ylove.cc 任务 #1：刚设为公开时 videos.list 还返回 private，被误标成 READY_PRIVATE，其实已经公开。
+
+### 7.3.1 视频在 YouTube 上被删除（v2.13.5）
+
+PROCESSING 阶段查不到视频时的处理：
+- **之前读到过**（`remote_status.status` 有值）：再看一次，仍查不到就以 `Blocked("video_deleted")` 停下。计数存在 `remote_status.missing`。
+- **从未读到过**：照旧按 `video_not_found` 重试 5 次。
+- **`uploadStatus=deleted`**：也算 `video_deleted`。
+
+`POST /api/v1/jobs/{id}/reupload`（任务页“重新上传”按钮）的规则：
+- 只接受 stage=PROCESSING、hold 为 BLOCKED/FAILED/RETRY_WAIT、error_code 为 `video_deleted`/`video_not_found` 的任务。
+- 先调 videos.list 核对，YouTube 还能查到就返回 409 `still_exists`。
+- 确认查不到后，清空 publication 的 video_id 和上传会话，把旧 ID 记进 `remote_status.previous_deleted_video_id`，任务回到 UPLOADING，用原 `final.mp4` 重传。
+
 ### 7.4 其他已知限制
 
 - 抖音网页接口可能变化，备用方案是 `plugins/` 外部解析脚本。

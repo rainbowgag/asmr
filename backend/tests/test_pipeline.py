@@ -555,6 +555,126 @@ def test_single_session_gives_up_short_broadcast(world):
             settings_store.put(db, "pipeline", {"single_session": False})
 
 
+def test_deleted_video_reupload_and_public_confirm(world, monkeypatch):
+    """A video deleted on YouTube after upload: the job says so and can be re-uploaded from
+    the same final file (only once YouTube confirms it is gone).  Right after "public" is
+    requested YouTube may still report "private": checked again instead of locking."""
+    from fastapi.testclient import TestClient
+    from app.db import session_scope, utcnow
+    from app.jobs import handlers as H
+    from app.jobs import queue
+    from app.jobs import states as S
+    from app.main import create_app
+    from app.models import Channel, Job, Publication
+
+    class StaleYT(FakeYT):
+        """videos.list keeps answering the old privacy for `stale` reads after a change."""
+        stale = 0
+
+        def upload_chunks(self, *a, **kw):      # ids unique across the module's publications
+            r = super().upload_chunks(*a, **kw)
+            new = "re_" + r["id"]
+            self.videos[new] = self.videos.pop(r["id"])
+            return {"id": new}
+
+        def update_status(self, vid, privacy, publish_at, made_for_kids=False):
+            self.before = dict(self.videos[vid]["status"])
+            self.left = self.stale
+            return super().update_status(vid, privacy, publish_at, made_for_kids)
+
+        def video_status(self, vid):
+            v = self.videos.get(vid)
+            if v and getattr(self, "left", 0) > 0:
+                self.left -= 1
+                return {**v, "status": self.before}
+            return v
+
+    yt = StaleYT()
+    monkeypatch.setattr(H, "_yt_client", lambda db, ch: (yt, {"chunk_mb": 1}))
+    with session_scope() as db:
+        for j in db.scalars(select(Job)):           # earlier tests' jobs must not interfere
+            if j.stage not in S.TERMINAL_STAGES:
+                j.hold = S.CANCELED
+        pub = db.scalars(select(Publication).join(Job, Job.id == Publication.job_id)
+                         .where(Job.kind == "long").order_by(Publication.id)).first()
+        job = db.get(Job, pub.job_id)
+        job.stage, job.hold, job.attempt, job.next_run_at = S.PROCESSING, None, 0, utcnow()
+        job.error_code = job.error_message = None
+        pub.video_id, pub.status, pub.thumbnail_set, pub.session_url_enc = "gone1", "uploaded", True, None
+        pub.publish_at = pub.published_at = pub.privacy_applied = None
+        pub.remote_status = {"status": {"uploadStatus": "uploaded", "privacyStatus": "private"}}  # seen once
+        ch = db.get(Channel, job.channel_id)
+        old_mode, old_limit = ch.publish_mode, ch.daily_limit
+        ch.publish_mode, ch.daily_limit = "public", 100
+        jid, chid = job.id, ch.id
+
+    def run():
+        with session_scope() as db:
+            db.get(Job, jid).next_run_at = utcnow()
+        queue.run_once("publish", H.handlers_for("publish"))
+        with session_scope() as db:
+            j = db.get(Job, jid)
+            return j.stage, j.hold, j.error_code
+
+    try:
+        # 1. gone from YouTube: one more look, then a clear "deleted" block (not 5 vague retries)
+        assert run() == (S.PROCESSING, S.RETRY_WAIT, "video_not_found")
+        assert run() == (S.PROCESSING, S.BLOCKED, "video_deleted")
+
+        c = TestClient(create_app())
+        r = c.post("/api/v1/setup/admin", json={"username": "admin", "password": "Str0ng!Passw0rd"})
+        if r.status_code == 409:
+            r = c.post("/api/v1/auth/login", json={"username": "admin", "password": "Str0ng!Passw0rd"})
+        c.headers["X-CSRF-Token"] = r.json()["csrf_token"]
+        # 2. never re-uploads a video YouTube still has
+        yt.videos["gone1"] = {"status": {"uploadStatus": "processed", "privacyStatus": "private"},
+                              "processingDetails": {"processingStatus": "succeeded"}}
+        r = c.post(f"/api/v1/jobs/{jid}/reupload")
+        assert r.status_code == 409 and r.json()["code"] == "still_exists", r.text
+        del yt.videos["gone1"]
+        r = c.post(f"/api/v1/jobs/{jid}/reupload")
+        assert r.status_code == 200, r.text
+        with session_scope() as db:
+            pub = db.scalar(select(Publication).where(Publication.job_id == jid))
+            assert pub.video_id is None and pub.status == "intent"
+            assert pub.remote_status == {"previous_deleted_video_id": "gone1"}
+            assert db.get(Job, jid).stage == S.UPLOADING
+
+        # 3. uploaded again; "public" is not visible on the first read -> checked again, not locked
+        yt.stale = 1
+        assert run()[0] == S.PROCESSING                       # upload done
+        st = run()
+        assert st == (S.PROCESSING, None, None), st           # asked for public, waiting to confirm
+        with session_scope() as db:
+            pub = db.scalar(select(Publication).where(Publication.job_id == jid))
+            assert pub.status != "locked_private" and pub.remote_status.get("public_requested") == 1
+            new_vid = pub.video_id
+        assert new_vid and new_vid != "gone1"
+        assert run()[0] == S.PUBLISHED
+        with session_scope() as db:
+            pub = db.scalar(select(Publication).where(Publication.job_id == jid))
+            assert pub.status == "published" and pub.privacy_applied == "public"
+            assert "public_requested" not in pub.remote_status
+
+        # 4. still private after every look: then (and only then) it is called locked
+        with session_scope() as db:
+            j = db.get(Job, jid)
+            j.stage = S.PROCESSING
+            pub = db.scalar(select(Publication).where(Publication.job_id == jid))
+            pub.status, pub.privacy_applied, pub.published_at = "uploaded", None, None
+            pub.remote_status = {"public_requested": 1}
+        yt.videos[new_vid]["status"]["privacyStatus"] = "private"
+        for _ in range(H.PUBLIC_CONFIRM_CHECKS - 1):
+            assert run()[0] == S.PROCESSING
+        assert run()[0] == S.READY_PRIVATE
+        with session_scope() as db:
+            assert db.scalar(select(Publication).where(Publication.job_id == jid)).status == "locked_private"
+    finally:
+        with session_scope() as db:
+            ch = db.get(Channel, chid)
+            ch.publish_mode, ch.daily_limit = old_mode, old_limit
+
+
 def test_source_can_keep_speech(world):
     """With the source's speech-removal switch off, talking stays in the usable material."""
     from app.core import intervals as iv

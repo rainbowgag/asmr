@@ -1140,6 +1140,20 @@ def _taken_days(db, ch: Channel, kind: str = "long", source_id: int | None = Non
     return out
 
 
+PUBLIC_CONFIRM_CHECKS = 4   # looks after asking for "public" (about 3.5 min) before calling it locked
+
+
+def _lock_private(db, p: Publication, channel_id: int, job_id: int, ch_name: str) -> S.Outcome:
+    p.privacy_applied = "private"
+    p.status = "locked_private"
+    p.remote_status = {k: x for k, x in (p.remote_status or {}).items() if k != "public_requested"}
+    alerts.raise_alert(db, "job_failed", "channel", channel_id,
+                       "视频无法设为公开（API 项目可能尚未通过 YouTube 审核，上传会被锁定为私享）",
+                       severity="warning", object_name=ch_name,
+                       detail={"job_id": job_id, "action": "视频保持私享"})
+    return S.Outcome.advance(S.READY_PRIVATE, "平台未允许公开，保持私享")
+
+
 def handle_processing(job_id: int, hb) -> S.Outcome:
     from ..youtube import client as Y
     with session_scope() as db:
@@ -1152,6 +1166,7 @@ def handle_processing(job_id: int, hb) -> S.Outcome:
         auto_pub = bool(settings_store.get(db, "auto_publication"))
         meta = json.loads((Path(job.work_dir) / "metadata.json").read_text())
         pub_id, video_id, thumb_set = pub.id, pub.video_id, pub.thumbnail_set
+        rs0 = dict(pub.remote_status or {})
         mode, slots, limit, tzname = ch.publish_mode, ch.publish_slots, ch.daily_limit, ch.timezone
         kind = job.kind or "long"
         if kind == "short":
@@ -1196,18 +1211,50 @@ def handle_processing(job_id: int, hb) -> S.Outcome:
     except Y.YouTubeError as e:
         raise _yt_error_to_stage(e)
     if v is None:
-        raise S.Retryable("video_not_found", "YouTube 上暂未查询到该视频", delay_s=120)
+        if rs0.get("status"):
+            # YouTube already returned this video once, so it existed: now it is gone.  One more
+            # look to rule out a hiccup, then stop and offer a re-upload (job page).
+            missing = int(rs0.get("missing", 0)) + 1
+            with session_scope() as db:
+                p = db.get(Publication, pub_id)
+                p.remote_status = {**(p.remote_status or {}), "missing": missing,
+                                   "checked_at": utcnow().isoformat()}
+            if missing >= 2:
+                raise S.Blocked("video_deleted", "视频已在 YouTube 上被删除（或被平台移除）。"
+                                "确认后可在任务页点“重新上传”，用原成片再传一次", "job_failed")
+            raise S.Retryable("video_not_found", "YouTube 上查不到该视频，稍后再核对一次", delay_s=60)
+        raise S.Retryable("video_not_found", "YouTube 上暂未查询到该视频（若一直查不到，可能已被删除，"
+                          "可在任务页点“重新上传”）", delay_s=120)
     st, pd = v.get("status", {}), v.get("processingDetails", {})
     with session_scope() as db:
         p = db.get(Publication, pub_id)
-        p.remote_status = {**(p.remote_status or {}), "status": st, "processing": pd, "checked_at": utcnow().isoformat()}
+        p.remote_status = {**{k: x for k, x in (p.remote_status or {}).items() if k != "missing"},
+                           "status": st, "processing": pd, "checked_at": utcnow().isoformat()}
     upl = st.get("uploadStatus")
-    if upl in ("failed", "rejected", "deleted"):
+    if upl == "deleted":
+        raise S.Blocked("video_deleted", "视频已在 YouTube 上被删除。确认后可在任务页点“重新上传”，用原成片再传一次",
+                        "job_failed")
+    if upl in ("failed", "rejected"):
         raise S.Fatal("remote_rejected", f"YouTube 处理失败: {upl} {st.get('failureReason') or st.get('rejectionReason') or ''}")
     if pd.get("processingStatus") == "failed":
         raise S.Fatal("remote_processing_failed", f"YouTube 处理失败: {pd.get('processingFailureReason')}")
     if upl != "processed" and pd.get("processingStatus") != "succeeded":
         return S.Outcome.wait(90, f"平台处理中（{pd.get('processingStatus') or upl}）")
+
+    asked = int(rs0.get("public_requested", 0))
+    if asked:
+        # "public" was already requested: right after the change YouTube may still report the
+        # old privacy for a while, so look again a few times before calling it locked
+        with session_scope() as db:
+            p = db.get(Publication, pub_id)
+            if st.get("privacyStatus") == "public":
+                p.privacy_applied, p.status, p.published_at = "public", "published", utcnow()
+                p.remote_status = {k: x for k, x in (p.remote_status or {}).items() if k != "public_requested"}
+                return S.Outcome.advance(S.PUBLISHED, "已公开（YouTube 已确认）")
+            if asked >= PUBLIC_CONFIRM_CHECKS:
+                return _lock_private(db, p, job.channel_id, job_id, ch_name)
+            p.remote_status = {**(p.remote_status or {}), "public_requested": asked + 1}
+        return S.Outcome.wait(60, f"已请求公开，等待 YouTube 确认（第 {asked + 1} 次核对）")
 
     if not auto_pub or mode == "private":
         with session_scope() as db:
@@ -1233,13 +1280,9 @@ def handle_processing(job_id: int, hb) -> S.Outcome:
             with session_scope() as db:
                 p = db.get(Publication, pub_id)
                 if actual != "public":
-                    p.privacy_applied = "private"
-                    p.status = "locked_private"
-                    alerts.raise_alert(db, "job_failed", "channel", job.channel_id,
-                                       "视频无法设为公开（API 项目可能尚未通过 YouTube 审核，上传会被锁定为私享）",
-                                       severity="warning", object_name=ch_name,
-                                       detail={"job_id": job_id, "action": "视频保持私享"})
-                    return S.Outcome.advance(S.READY_PRIVATE, "平台未允许公开，保持私享")
+                    # not visible yet: check again shortly instead of locking at once
+                    p.remote_status = {**(p.remote_status or {}), "public_requested": 1}
+                    return S.Outcome.wait(30, "已请求公开，等待 YouTube 确认")
                 p.privacy_applied, p.status, p.published_at = "public", "published", utcnow()
             return S.Outcome.advance(S.PUBLISHED, "已公开")
         # scheduled

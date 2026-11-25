@@ -49,12 +49,20 @@ export function JobDetail({ id }) {
   const qc = j.qc_report;
   const meta = j.metadata;
   const terminal = ['PUBLISHED', 'READY_PRIVATE'].includes(j.stage);
+  // the uploaded video is gone from YouTube: send the same final file again
+  const canReupload = j.stage === 'PROCESSING' && ['BLOCKED', 'FAILED', 'RETRY_WAIT'].includes(j.hold)
+    && ['video_deleted', 'video_not_found'].includes(j.error_code) && pub?.video_id;
+  const reupload = async () => {
+    if (!confirm(`YouTube 上已经没有视频 ${pub.video_id} 了吗？\n系统会先向 YouTube 核对，确认查不到后用原成片重新上传。`)) return;
+    try { await post(`/jobs/${id}/reupload`); toast('已开始重新上传', 'ok'); reload(); } catch (e) { toast(e.message, 'err'); }
+  };
   return html`
     <div class="topbar"><a class="btn ghost sm" href="#/jobs">← 任务</a><h1>任务 #${j.id}${j.kind === 'short' ? ' · Shorts' : ''}</h1><${Badge} s=${jobState(j)} />
       ${j.running && html`<span class="badge b-accent">运行中 ${Math.round(j.progress * 100)}%</span>`}
       <span class="spacer"></span>
       ${['BLOCKED', 'FAILED', 'RETRY_WAIT'].includes(j.hold) && html`<${Btn} kind="primary" onClick=${() => retry()}>立即重试<//>`}
       ${j.hold === 'UNKNOWN_REMOTE_RESULT' && html`<${Btn} kind="primary" onClick=${() => setUnknown(true)}>核对远端结果<//>`}
+      ${canReupload && html`<${Btn} kind="primary" onClick=${reupload}>重新上传<//>`}
       ${!terminal && j.hold !== 'CANCELED' && html`<${Btn} kind="danger" onClick=${async () => { if (confirm('确定取消该任务？')) { await post(`/jobs/${id}/cancel`); reload(); } }}>取消任务<//>`}
     </div>
     <div class="card"><${Pipeline} j=${j} />

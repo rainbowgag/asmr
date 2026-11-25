@@ -234,6 +234,55 @@ def resolve_unknown(jid: int, body: UnknownIn, request: Request, db: Session = D
     return ser.job(j)
 
 
+REUPLOADABLE = {"video_deleted", "video_not_found"}
+
+
+@router.post("/{jid}/reupload")
+def reupload(jid: int, db: Session = Depends(get_db), u: User = Depends(current_user)):
+    """The uploaded video is gone from YouTube (deleted in Studio or removed by YouTube):
+    send the same final file again.  Checked against YouTube first so a video that still
+    exists is never uploaded twice."""
+    from ..jobs.handlers import _yt_client
+    from ..youtube import client as Y
+    j = db.get(Job, jid, with_for_update=True)
+    if j is None:
+        raise APIError(404, "not_found", "任务不存在")
+    if j.lease_owner and j.lease_until and j.lease_until > utcnow():
+        raise APIError(409, "running", "任务正在执行，请稍后再试")
+    pub = db.scalar(select(Publication).where(Publication.job_id == jid))
+    if pub is None or not pub.video_id:
+        raise APIError(409, "not_uploaded", "视频还没有上传到 YouTube")
+    if j.stage != S.PROCESSING or j.hold not in (S.BLOCKED, S.FAILED, S.RETRY_WAIT) or j.error_code not in REUPLOADABLE:
+        raise APIError(409, "invalid_state", "只有“YouTube 上查不到视频 / 视频已被删除”的任务可以重新上传")
+    ch = db.get(Channel, pub.channel_id)
+    try:
+        client, _ = _yt_client(db, ch)
+        v = client.video_status(pub.video_id)
+    except S.StageError as e:
+        raise APIError(409, e.code, e.message)
+    except Y.YouTubeError as e:
+        raise APIError(502, "youtube_error", f"无法向 YouTube 核对该视频：{e}")
+    if v is not None and (v.get("status") or {}).get("uploadStatus") != "deleted":
+        raise APIError(409, "still_exists", "YouTube 上仍能查到这个视频，不能重新上传；请点“立即重试”继续处理")
+    old = pub.video_id
+    pub.video_id = None
+    pub.session_url_enc = None
+    pub.session_created_at = None
+    pub.status = "intent"
+    pub.confirmed_offset = 0
+    pub.thumbnail_set = False
+    pub.privacy_applied = None
+    pub.publish_at = None
+    pub.remote_status = {"previous_deleted_video_id": old}
+    pub.updated_at = utcnow()
+    j.stage, j.hold, j.attempt, j.next_run_at = S.UPLOADING, None, 0, utcnow()
+    j.error_code = j.error_message = None
+    alerts.resolve_alert(db, "job_failed", "job", jid, note="原视频已在 YouTube 删除，重新上传")
+    audit(db, u, "job", jid, "reupload", {"old_video_id": old})
+    db.commit()
+    return ser.job(j)
+
+
 class OverrideIn(BaseModel):
     title: str = Field(min_length=1, max_length=100)
 
