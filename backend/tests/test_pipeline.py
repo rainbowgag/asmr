@@ -632,7 +632,8 @@ def test_deleted_video_reupload_and_public_confirm(world, monkeypatch):
         r = c.post(f"/api/v1/jobs/{jid}/reupload")
         assert r.status_code == 409 and r.json()["code"] == "still_exists", r.text
         del yt.videos["gone1"]
-        r = c.post(f"/api/v1/jobs/{jid}/reupload")
+        # "立即重试" on a deleted video re-uploads too (a re-check alone could never succeed)
+        r = c.post(f"/api/v1/jobs/{jid}/retry", json={})
         assert r.status_code == 200, r.text
         with session_scope() as db:
             pub = db.scalar(select(Publication).where(Publication.job_id == jid))

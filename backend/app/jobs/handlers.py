@@ -1252,8 +1252,8 @@ def handle_processing(job_id: int, hb) -> S.Outcome:
             if missing >= 2:
                 raise S.Blocked("video_deleted", "视频已在 YouTube 上被删除（或被平台移除）。"
                                 "上传后很快消失多半是频道未完成手机验证（超过 15 分钟的视频会被移除），"
-                                "请先到 https://www.youtube.com/verify 验证。确认后在任务页点“重新上传”"
-                                "（“立即重试”不会重新上传）", "job_failed")
+                                "请先到 https://www.youtube.com/verify 验证，然后在任务页点“重新上传”"
+                                "（或“立即重试”），用原成片再传一次", "job_failed")
             raise S.Retryable("video_not_found", "YouTube 上查不到该视频，稍后再核对一次", delay_s=60)
         raise S.Retryable("video_not_found", "YouTube 上暂未查询到该视频（若一直查不到，可能已被删除，"
                           "可在任务页点“重新上传”）", delay_s=120)

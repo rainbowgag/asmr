@@ -68,7 +68,7 @@ export function JobDetail({ id }) {
     </div>
     <div class="card"><${Pipeline} j=${j} />
       ${j.error_message && html`<div class="notice err" style="margin-top:10px"><b>${j.error_code}</b>：${j.error_message}</div>`}
-      ${canReupload && j.error_code === 'video_deleted' && html`<div class="notice warn">“立即重试”只会再查一次已删除的视频，不会重新上传；请点右上角“重新上传”。如果频道还没完成手机验证（超过 15 分钟的视频会被 YouTube 移除），先用频道的 Google 账号打开 https://www.youtube.com/verify 验证。</div>`}
+      ${canReupload && j.error_code === 'video_deleted' && html`<div class="notice warn">点右上角“重新上传”，用原成片再传一次（会先向 YouTube 核对视频确实已不在）。如果频道还没完成手机验证（超过 15 分钟的视频会被 YouTube 移除），先用频道的 Google 账号打开 https://www.youtube.com/verify 验证。</div>`}
       ${j.hold === 'RETRY_WAIT' && html`<div class="notice warn">第 ${j.attempt} 次失败，将于 ${fmtTime(j.next_run_at)} 自动重试</div>`}
       ${!j.hold && j.next_run_at && !j.running && html`<div class="notice info">下次检查：${fmtTime(j.next_run_at)}${j.steps[0]?.note ? ' · ' + j.steps[0].note : ''}</div>`}
     </div>

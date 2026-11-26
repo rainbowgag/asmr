@@ -153,6 +153,19 @@ def retry(jid: int, body: RetryIn, request: Request, db: Session = Depends(get_d
     if j.hold == S.UNKNOWN_REMOTE_RESULT:
         raise APIError(409, "unknown_remote", "请先在“核对远端结果”中确认 YouTube 上是否已有该视频")
     pub = db.scalar(select(Publication).where(Publication.job_id == jid))
+    if (not body.from_stage and j.stage == S.PROCESSING and j.error_code == "video_deleted"
+            and pub is not None and pub.video_id):
+        # the video is gone from YouTube: re-checking it again is pointless, so "retry" means
+        # upload the same final file again (still verified against YouTube first)
+        try:
+            out = reupload(jid, db, u)
+        except APIError as e:
+            if e.code != "still_exists":
+                raise
+            # it is back on YouTube after all: fall through to a normal re-check
+        else:
+            idem_store(db, request, f"jobs.retry.{jid}", 200, out)
+            return out
     if body.from_stage:
         if body.from_stage not in RESTARTABLE:
             raise APIError(422, "invalid", "不能从该阶段重做")

@@ -249,7 +249,7 @@ PROCESSING 阶段查不到视频时的处理：
 - 值为 `eligible`/`disallowed` → `Blocked("long_uploads_disallowed")`。
 - 值为 `allowed`、未知或读取出错（auth 错误除外）→ 照常上传。
 
-任务页上，video_deleted 时隐藏“立即重试”，只保留“重新上传”：重试只会重新核对，不会重传。
+video_deleted 时，任务页隐藏“立即重试”，只保留“重新上传”。从 v2.13.7 起，后端 `POST /jobs/{id}/retry` 不带 from_stage 时，如果 stage 是 PROCESSING、error_code 是 video_deleted，会直接走 `reupload()`；YouTube 返回 `still_exists` 时回落到普通重试。改动原因：4.flysub.org 的用户更新后还开着旧页面，一直点“立即重试”，但旧逻辑只会重新核对，永远不会成功。
 
 **模板编辑器预览帧（v2.13.6）**：
 - `/sources/{id}/latest-frame` 和 `/uploads/{id}/frame` 接受 `?at_s=`，位置由 `files.pick_frame_at` 计算并限制在文件内。
