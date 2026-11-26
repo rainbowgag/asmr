@@ -60,13 +60,15 @@ export function JobDetail({ id }) {
     <div class="topbar"><a class="btn ghost sm" href="#/jobs">← 任务</a><h1>任务 #${j.id}${j.kind === 'short' ? ' · Shorts' : ''}</h1><${Badge} s=${jobState(j)} />
       ${j.running && html`<span class="badge b-accent">运行中 ${Math.round(j.progress * 100)}%</span>`}
       <span class="spacer"></span>
-      ${['BLOCKED', 'FAILED', 'RETRY_WAIT'].includes(j.hold) && html`<${Btn} kind="primary" onClick=${() => retry()}>立即重试<//>`}
+      ${['BLOCKED', 'FAILED', 'RETRY_WAIT'].includes(j.hold) && !(canReupload && j.error_code === 'video_deleted')
+        && html`<${Btn} kind=${canReupload ? 'ghost' : 'primary'} onClick=${() => retry()}>${canReupload ? '再核对一次' : '立即重试'}<//>`}
       ${j.hold === 'UNKNOWN_REMOTE_RESULT' && html`<${Btn} kind="primary" onClick=${() => setUnknown(true)}>核对远端结果<//>`}
       ${canReupload && html`<${Btn} kind="primary" onClick=${reupload}>重新上传<//>`}
       ${!terminal && j.hold !== 'CANCELED' && html`<${Btn} kind="danger" onClick=${async () => { if (confirm('确定取消该任务？')) { await post(`/jobs/${id}/cancel`); reload(); } }}>取消任务<//>`}
     </div>
     <div class="card"><${Pipeline} j=${j} />
       ${j.error_message && html`<div class="notice err" style="margin-top:10px"><b>${j.error_code}</b>：${j.error_message}</div>`}
+      ${canReupload && j.error_code === 'video_deleted' && html`<div class="notice warn">“立即重试”只会再查一次已删除的视频，不会重新上传；请点右上角“重新上传”。如果频道还没完成手机验证（超过 15 分钟的视频会被 YouTube 移除），先用频道的 Google 账号打开 https://www.youtube.com/verify 验证。</div>`}
       ${j.hold === 'RETRY_WAIT' && html`<div class="notice warn">第 ${j.attempt} 次失败，将于 ${fmtTime(j.next_run_at)} 自动重试</div>`}
       ${!j.hold && j.next_run_at && !j.running && html`<div class="notice info">下次检查：${fmtTime(j.next_run_at)}${j.steps[0]?.note ? ' · ' + j.steps[0].note : ''}</div>`}
     </div>

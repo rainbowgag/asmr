@@ -1006,6 +1006,33 @@ def _publication_key(db, job: Job, ch: Channel) -> str:
     return hashlib.sha256(raw.encode()).hexdigest()
 
 
+LONG_UPLOAD_LIMIT_US = 15 * 60 * US   # YouTube: unverified channels may only keep videos up to 15 min
+
+
+def _check_long_uploads(client, yt_channel_id: str | None, ch_title: str, dur_us: int) -> None:
+    """Before sending a video longer than 15 minutes, make sure the channel may keep it.
+
+    YouTube accepts the upload from an unverified channel and then removes the video a minute
+    later, so the job would only see "video deleted".  Costs 1 quota unit; any error reading the
+    status lets the upload go ahead as before."""
+    from ..youtube import client as Y
+    if dur_us <= LONG_UPLOAD_LIMIT_US:
+        return
+    try:
+        chans = client.my_channels()
+    except Y.YouTubeError as e:
+        if e.kind == "auth":
+            raise
+        log.warning("longUploadsStatus check failed: %s", e)
+        return
+    st = next((c.get("longUploadsStatus") for c in chans if c.get("id") == yt_channel_id), None)
+    if st in ("eligible", "disallowed"):
+        raise S.Blocked("long_uploads_disallowed",
+                        f"频道「{ch_title}」还没有开通长视频上传（YouTube 状态：{st}），"
+                        f"超过 15 分钟的视频上传后会被 YouTube 移除。用频道的 Google 账号打开 "
+                        f"https://www.youtube.com/verify 完成手机验证，然后在任务页点“立即重试”", "job_failed")
+
+
 def handle_uploading(job_id: int, hb) -> S.Outcome:
     from ..youtube import client as Y
     with session_scope() as db:
@@ -1063,6 +1090,8 @@ def handle_uploading(job_id: int, hb) -> S.Outcome:
         if pub.video_id:
             return S.Outcome.advance(S.PROCESSING, "已有 video_id，跳过媒体上传", video_id=pub.video_id)
         client, ytcfg = _yt_client(db, ch)
+        yt_channel_id, ch_title = ch.yt_channel_id, ch.title
+        dur_us = int(((job.output or {}).get("qc") or {}).get("duration_us") or 0)
         pub_id, size, session_url = pub.id, pub.file_size, decrypt(pub.session_url_enc)
         status, body = pub.status, pub.metadata_json
         chunk = max(1, int(ytcfg.get("chunk_mb", 16))) * 256 * 1024 * 4   # multiple of 256 KiB
@@ -1098,6 +1127,7 @@ def handle_uploading(job_id: int, hb) -> S.Outcome:
                 save(video_id=video["id"], status="uploaded", confirmed_offset=size)
                 return S.Outcome.advance(S.PROCESSING, "上传已在此前完成", video_id=video["id"])
         if not session_url:
+            _check_long_uploads(client, yt_channel_id, ch_title, dur_us)
             session_url = client.create_upload_session(body, size)
             save(session_url_enc=encrypt(session_url), session_created_at=utcnow(), status="uploading",
                  confirmed_offset=0)
@@ -1221,7 +1251,9 @@ def handle_processing(job_id: int, hb) -> S.Outcome:
                                    "checked_at": utcnow().isoformat()}
             if missing >= 2:
                 raise S.Blocked("video_deleted", "视频已在 YouTube 上被删除（或被平台移除）。"
-                                "确认后可在任务页点“重新上传”，用原成片再传一次", "job_failed")
+                                "上传后很快消失多半是频道未完成手机验证（超过 15 分钟的视频会被移除），"
+                                "请先到 https://www.youtube.com/verify 验证。确认后在任务页点“重新上传”"
+                                "（“立即重试”不会重新上传）", "job_failed")
             raise S.Retryable("video_not_found", "YouTube 上查不到该视频，稍后再核对一次", delay_s=60)
         raise S.Retryable("video_not_found", "YouTube 上暂未查询到该视频（若一直查不到，可能已被删除，"
                           "可在任务页点“重新上传”）", delay_s=120)

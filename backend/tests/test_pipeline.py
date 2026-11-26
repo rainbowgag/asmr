@@ -689,3 +689,36 @@ def test_source_can_keep_speech(world):
         kept = iv.total(material.session_material(db, sess, int(0.7 * US), include_reserved=True).usable)
         db.get(LiveSource, world["source"]).remove_speech = True
     assert kept > cut + 7 * US          # the two ~4 s speech spans (plus padding) are back
+
+
+def test_long_upload_preflight():
+    """A >15 min video is not sent to a channel YouTube would remove it from."""
+    from app.jobs import handlers as H
+    from app.jobs import states as S
+
+    class C:
+        def __init__(self, st):
+            self.st, self.calls = st, 0
+
+        def my_channels(self):
+            self.calls += 1
+            return [{"id": "UCx", "longUploadsStatus": self.st}]
+
+    short = C("eligible")
+    H._check_long_uploads(short, "UCx", "ch", 10 * 60 * US)       # short video: no API call
+    assert short.calls == 0
+    H._check_long_uploads(C("allowed"), "UCx", "ch", 60 * 60 * US)
+    H._check_long_uploads(C(None), "UCx", "ch", 60 * 60 * US)      # unknown: go ahead
+    for st in ("eligible", "disallowed"):
+        with pytest.raises(S.Blocked) as e:
+            H._check_long_uploads(C(st), "UCx", "ch", 60 * 60 * US)
+        assert e.value.code == "long_uploads_disallowed" and "youtube.com/verify" in str(e.value)
+
+
+def test_pick_frame_at():
+    from app.api.files import pick_frame_at
+    assert pick_frame_at(60 * US, None) == 10 * US          # default: 10 s in
+    assert pick_frame_at(8 * US, None) == 4 * US            # short file: half way
+    assert pick_frame_at(60 * US, 33.5) == 33_500_000       # editor slider
+    assert pick_frame_at(60 * US, 999) == 59_500_000        # clamped inside the file
+    assert pick_frame_at(60 * US, -3) == 0

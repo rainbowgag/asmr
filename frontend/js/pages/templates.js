@@ -118,7 +118,10 @@ export function TemplateEditor({ id, query = {} }) {
   const library = useApi('/uploads');
   const [spec, setSpec] = useState(null);
   const [sel, setSel] = useState('video');
-  const [frame, setFrame] = useState(null);       // {url, w, h}
+  const [frame, setFrame] = useState(null);       // {url, w, h, dur, at}
+  const [atS, setAtS] = useState(null);           // chosen preview second (null: the default 10 s)
+  const [slideS, setSlideS] = useState(null);     // slider position while dragging
+  const [frameBusy, setFrameBusy] = useState(false);
   // preview material: 's:<live source id>' or 'u:<library video id>'
   const [pick, setPick] = useState(query.upload ? `u:${query.upload}` : null);
   const [overlay, setOverlay] = useState(null);   // server render url
@@ -138,18 +141,29 @@ export function TemplateEditor({ id, query = {} }) {
     else if (libItems.length) setPick(`u:${libItems[0].id}`);
   }, [sources.data, library.data]);
   const pickBody = () => (pick && pick.startsWith('u:') ? { upload_id: +pick.slice(2) } : { source_id: pick ? +pick.slice(2) : null });
+  // another video: start again from its default frame
+  useEffect(() => { setAtS(null); setSlideS(null); }, [pick]);
   useEffect(() => {
     if (!pick) return;
-    let url;
+    let url, gone = false;
+    setFrameBusy(true);
+    setOverlay(null);      // an earlier server render shows another frame
     (async () => {
       try {
-        const r = await api(pick.startsWith('u:') ? `/uploads/${pick.slice(2)}/frame` : `/sources/${pick.slice(2)}/latest-frame`, { raw: true });
-        const b = await r.blob(); url = URL.createObjectURL(b);
-        setFrame({ url, w: +r.headers.get('X-Source-Width'), h: +r.headers.get('X-Source-Height') });
-      } catch (e) { setFrame(null); }
+        const q = atS == null ? '' : `?at_s=${atS.toFixed(1)}`;
+        const r = await api((pick.startsWith('u:') ? `/uploads/${pick.slice(2)}/frame` : `/sources/${pick.slice(2)}/latest-frame`) + q, { raw: true });
+        const b = await r.blob(); if (gone) return; url = URL.createObjectURL(b);
+        setFrame({ url, w: +r.headers.get('X-Source-Width'), h: +r.headers.get('X-Source-Height'),
+          dur: +r.headers.get('X-Duration-S') || 0, at: +r.headers.get('X-At-S') || 0 });
+      } catch (e) { if (!gone && atS == null) setFrame(null); else if (!gone) toastErr(e); }
+      finally { if (!gone) setFrameBusy(false); }
     })();
-    return () => url && URL.revokeObjectURL(url);
-  }, [pick]);
+    return () => { gone = true; if (url) URL.revokeObjectURL(url); };
+  }, [pick, atS]);
+  const frameAt = frame ? frame.at : 10;     // second used by the server renders too
+  const fmtS = (x) => { x = Math.max(0, Math.round(x)); const h = Math.floor(x / 3600), m = Math.floor(x / 60) % 60, sec = x % 60;
+    return (h ? `${h}:${String(m).padStart(2, '0')}` : `${m}`) + ':' + String(sec).padStart(2, '0'); };
+  const stepFrame = (d) => frame && setAtS(Math.max(0, Math.min(frame.dur - 0.5, frame.at + d)));
   useEffect(() => {
     const f = (e) => { if (dirty) { e.preventDefault(); e.returnValue = ''; } };
     window.addEventListener('beforeunload', f); return () => window.removeEventListener('beforeunload', f);
@@ -274,12 +288,12 @@ export function TemplateEditor({ id, query = {} }) {
   };
   const serverRender = async () => {
     setErr('');
-    try { const r = await post('/templates/preview-frame', { spec, ...pickBody(), at_s: 10 }); setOverlay(r.url); }
+    try { const r = await post('/templates/preview-frame', { spec, ...pickBody(), at_s: frameAt }); setOverlay(r.url); }
     catch (e) { setErr(e.message); }
   };
   const trialClip = async () => {
     setErr('');
-    try { const r = await post('/templates/preview-clip', { spec, ...pickBody(), at_s: 10, seconds: 10 }); setClip(r.url); }
+    try { const r = await post('/templates/preview-clip', { spec, ...pickBody(), at_s: frameAt, seconds: 10 }); setClip(r.url); }
     catch (e) { setErr(e.message); }
   };
   const upload = async (e, kind) => {
@@ -368,6 +382,15 @@ export function TemplateEditor({ id, query = {} }) {
           ${spec.stickers.map(stickerEl)}
           ${overlay && html`<img class="overlay-img" src=${overlay} style=${`opacity:${overlayOpacity};z-index:20000`} />`}
         </div></div>
+        ${frame && frame.dur > 1 && html`<div class="row small" style="margin-top:8px;gap:6px;flex-wrap:wrap;align-items:center" title="换一帧画面来对齐模板；服务器真实渲染和 10 秒试渲染也从这一秒开始">
+          <span class="muted">预览画面</span>
+          <${Btn} sm onClick=${() => stepFrame(-30)} title="后退 30 秒">« 30s<//><${Btn} sm onClick=${() => stepFrame(-5)} title="后退 5 秒">‹ 5s<//>
+          <input type="range" min="0" max=${Math.max(0, frame.dur - 0.5)} step="0.5" value=${slideS ?? frame.at} style="flex:1;min-width:140px"
+            onInput=${(e) => setSlideS(+e.target.value)} onChange=${(e) => { setSlideS(null); setAtS(+e.target.value); }} />
+          <${Btn} sm onClick=${() => stepFrame(5)} title="前进 5 秒">5s ›<//><${Btn} sm onClick=${() => stepFrame(30)} title="前进 30 秒">30s »<//>
+          <${Btn} sm onClick=${() => setAtS(Math.random() * Math.max(0, frame.dur - 0.5))}>随机一帧<//>
+          <span class="muted" style="min-width:96px;text-align:right">${frameBusy ? '截取中…' : `${fmtS(slideS ?? frame.at)} / ${fmtS(frame.dur)}`}</span>
+        </div>`}
         <div class="row small muted" style="margin-top:8px">
           画布 ${W}×${H}（${H > W ? '竖屏 · Shorts' : '横屏 · 长视频'}）
           <${Btn} sm onClick=${() => { if (!confirm(`改成${H > W ? '横屏 1920×1080' : '竖屏 1080×1920'}？视频会重新铺满画面高度，贴纸位置可能需要重新调整。`)) return;

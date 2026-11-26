@@ -437,11 +437,13 @@ async def upload_recording(sid: int, file: UploadFile = File(...), title: str = 
 
 
 @router.get("/{sid}/latest-frame")
-def latest_frame(sid: int, db: Session = Depends(get_db), u: User = Depends(current_user)):
-    """A real frame of this source, for the template editor."""
-    from .files import frame_png_response
+def latest_frame(sid: int, at_s: float | None = None, db: Session = Depends(get_db),
+                 u: User = Depends(current_user)):
+    """A real frame of this source's latest recording, for the template editor (``at_s``: the
+    second to show, from the editor's frame slider)."""
+    from .files import frame_png_response, pick_frame_at
     f = db.scalar(select(MediaFile).where(MediaFile.source_id == sid, MediaFile.status == "ok")
                   .order_by(MediaFile.id.desc()).limit(1))
     if f is None:
         raise APIError(404, "no_media", "该直播源还没有可用录像；可先上传一段本地录像")
-    return frame_png_response(f.path, min(10 * US, (f.duration_us or 0) // 2), f.width, f.height)
+    return frame_png_response(f.path, pick_frame_at(f.duration_us, at_s), f.width, f.height, f.duration_us)

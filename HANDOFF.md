@@ -244,6 +244,18 @@ PROCESSING 阶段查不到视频时的处理：
 - 先调 videos.list 核对，YouTube 还能查到就返回 409 `still_exists`。
 - 确认查不到后，清空 publication 的 video_id 和上传会话，把旧 ID 记进 `remote_status.previous_deleted_video_id`，任务回到 UPLOADING，用原 `final.mp4` 重传。
 
+**长视频上传资格预检（v2.13.6）**：两次线上事故（1.ylove.cc、4.flysub.org）都是同一原因——频道未手机验证，60 分钟长视频上传成功（uploadStatus=uploaded），约 90 秒后被 YouTube 移除，同时封面报“权限不足”。现在 `handle_uploading` 每次新建上传会话前调用 `_check_long_uploads`：
+- `qc.duration_us` 超过 15 分钟时，读 `channels.list part=status` 的 `longUploadsStatus`（消耗 1 配额）。
+- 值为 `eligible`/`disallowed` → `Blocked("long_uploads_disallowed")`。
+- 值为 `allowed`、未知或读取出错（auth 错误除外）→ 照常上传。
+
+任务页上，video_deleted 时隐藏“立即重试”，只保留“重新上传”：重试只会重新核对，不会重传。
+
+**模板编辑器预览帧（v2.13.6）**：
+- `/sources/{id}/latest-frame` 和 `/uploads/{id}/frame` 接受 `?at_s=`，位置由 `files.pick_frame_at` 计算并限制在文件内。
+- 响应头新增 `X-Duration-S` 和 `X-At-S`。
+- 编辑器滑块选中的秒数同时作为 preview-frame / preview-clip 的 `at_s`。preview-frame 只需 1 秒，可以选到接近结尾的帧。
+
 ### 7.4 其他已知限制
 
 - 抖音网页接口可能变化，备用方案是 `plugins/` 外部解析脚本。

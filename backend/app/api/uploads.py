@@ -387,12 +387,16 @@ def thumb(sid: int, db: Session = Depends(get_db), u: User = Depends(current_use
 
 
 @router.get("/{sid}/frame")
-def frame(sid: int, db: Session = Depends(get_db), u: User = Depends(current_user)):
-    """A full-size frame for the template editor (same contract as /sources/{id}/latest-frame)."""
-    mf = db.scalar(select(MediaFile).where(MediaFile.session_id == sid, MediaFile.status == "ok").limit(1))
+def frame(sid: int, at_s: float | None = None, db: Session = Depends(get_db), u: User = Depends(current_user)):
+    """A full-size frame for the template editor (same contract as /sources/{id}/latest-frame).
+    ``at_s`` picks the second (the editor's frame slider); the same file is used by the
+    template previews."""
+    from .files import pick_frame_at
+    mf = db.scalar(select(MediaFile).where(MediaFile.session_id == sid, MediaFile.status == "ok")
+                   .order_by(MediaFile.id.desc()).limit(1))
     if mf is None:
         raise APIError(404, "no_media", "视频还在检查中或文件不存在")
-    return frame_png_response(mf.path, min(10 * US, (mf.duration_us or 0) // 2), mf.width, mf.height)
+    return frame_png_response(mf.path, pick_frame_at(mf.duration_us, at_s), mf.width, mf.height, mf.duration_us)
 
 
 # ------------------------------------------------------- resumable uploads ---

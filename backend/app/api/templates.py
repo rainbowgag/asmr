@@ -379,6 +379,7 @@ def _preview_inputs(db: Session, body: PreviewIn):
 @router.post("/templates/preview-frame")
 def preview_frame(body: PreviewIn, db: Session = Depends(get_db), u: User = Depends(current_user)):
     """Server-side real render of one frame (checks alpha, crop, sticker placement, fonts)."""
+    body.seconds = 1.0     # only the frame at at_s is needed: allow picking one near the end
     spec, layout, paths, part, enc = _preview_inputs(db, body)
     part.duration_us = 1_000_000
     out = get_settings().previews_dir / f"tplprev_{uuid.uuid4().hex[:10]}.png"

@@ -35,7 +35,17 @@ def safe_child(base: Path, name: str) -> Path:
     return p
 
 
-def frame_png_response(media_path: str, at_us: int, w: int | None, h: int | None):
+def pick_frame_at(duration_us: int | None, at_s: float | None) -> int:
+    """Where to grab a preview frame: the requested second (template editor's frame slider),
+    clamped inside the file, or 10 s in (half way for shorter files)."""
+    dur = int(duration_us or 0)
+    if at_s is None:
+        return min(10 * 1_000_000, dur // 2)
+    return max(0, min(int(at_s * 1_000_000), dur - 500_000))
+
+
+def frame_png_response(media_path: str, at_us: int, w: int | None, h: int | None,
+                       duration_us: int | None = None):
     out = get_settings().previews_dir / f"frame_{uuid.uuid4().hex[:10]}.png"
     out.parent.mkdir(parents=True, exist_ok=True)
     try:
@@ -46,4 +56,6 @@ def frame_png_response(media_path: str, at_us: int, w: int | None, h: int | None
     out.unlink(missing_ok=True)
     return Response(content=data, media_type="image/png",
                     headers={"X-Source-Width": str(w or ""), "X-Source-Height": str(h or ""),
+                             "X-Duration-S": f"{(duration_us or 0) / 1_000_000:.1f}",
+                             "X-At-S": f"{max(0, at_us) / 1_000_000:.1f}",
                              "Cache-Control": "no-store"})
