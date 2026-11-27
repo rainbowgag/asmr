@@ -65,15 +65,17 @@ def candidate_times(parts: list[dict], n: int) -> list[tuple[dict, int, int]]:
     return out
 
 
-def collect_frames(parts: list[dict], n: int, out_dir: Path, crop: dict | None,
+def collect_frames(parts: list[dict], n: int, out_dir: Path, crop,
                    min_brightness: float = 18.0, min_sharpness: float = 20.0) -> list[FrameCandidate]:
+    """``crop``: one crop dict for every part, ``None``, or a function part -> crop (parts
+    recorded at different resolutions need different crops)."""
     out_dir.mkdir(parents=True, exist_ok=True)
     res: list[FrameCandidate] = []
     for i, (p, off, t_out) in enumerate(candidate_times(parts, n)):
         png = out_dir / f"frame_{i}.png"
         file_t = p["file_start_us"] + off
         try:
-            extract_frame(p["media_path"], file_t, png, crop)
+            extract_frame(p["media_path"], file_t, png, crop(p) if callable(crop) else crop)
             b, s = score_image(png)
             ok = b >= min_brightness and s >= min_sharpness
             reason = "" if ok else ("too_dark" if b < min_brightness else "blurry")

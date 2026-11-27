@@ -286,3 +286,30 @@ def test_plan_parts_piece_ending_inside_seam_hole():
     assert [p.media_id for p in parts] == [1]
     piece2 = {"order": 2, "session_id": 5, "start_us": 900_650_000, "end_us": 1_000_000_000}
     assert [p.media_id for p in plan_parts([piece2], media, 30)] == [2]
+
+
+def test_render_part_after_resolution_switch(broadcast, tmp_path):
+    """A stream that switched to a lower resolution renders with the template's crop scaled
+    to the smaller picture (the job builds one layout per source size)."""
+    bg = make_background(tmp_path / "bg.png")
+    st = make_sticker(tmp_path / "st.png")
+    info = ffprobe(broadcast)
+    small = tmp_path / "small.ts"
+    sw, sh = info.width // 2 // 2 * 2, info.height // 2 // 2 * 2
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(broadcast), "-t", "8", "-vf", f"scale={sw}:{sh}",
+                    "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-f", "mpegts", str(small)], check=True)
+    tpl = _template(info.width, info.height)
+    # zoomed-in crop, made on the full-size picture
+    tpl["video"]["crop_source_px"] = {"x": info.width * 0.25, "y": info.height * 0.25,
+                                      "w": info.width * 0.5, "h": info.height * 0.5}
+    big, low = resolve_layout(tpl, info.width, info.height), resolve_layout(tpl, sw, sh)
+    assert big.crop.x + big.crop.w > sw            # the full-size crop would not fit the small picture
+    assert low.crop.x + low.crop.w <= sw and low.crop.y + low.crop.h <= sh
+    assert abs(low.crop.w * 2 - big.crop.w) <= 4 and low.video == big.video
+    media = {1: [{"id": 8, "path": str(small), "session_offset_us": 0, "duration_us": ffprobe(small).duration_us,
+                  "width": sw, "height": sh, "audio_channels": 2, "run_no": 0}]}
+    enc = EncodeParams(preset="ultrafast")
+    parts = plan_parts([{"order": 0, "session_id": 1, "start_us": 1 * US, "end_us": 4 * US}], media, enc.fps)
+    rec = render_part(parts[0], low, {1: str(bg), 2: str(st)}, enc, 20, tmp_path)
+    out = ffprobe(rec["path"])
+    assert (out.width, out.height) == (1920, 1080)

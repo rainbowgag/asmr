@@ -415,13 +415,18 @@ def _load_render_inputs(db, job: Job):
     parts = [Part(**p) for p in json.loads((Path(job.work_dir) / "parts.json").read_text())]
     if not parts:
         raise S.Fatal("no_parts", "没有可合成的片段")
-    try:
-        layout = resolve_layout(spec, parts[0].src_w, parts[0].src_h)
-    except LayoutError as e:
-        raise S.Blocked("layout", f"模板与素材尺寸不匹配：{e}", "job_failed")
-    if any((p.src_w, p.src_h) != (parts[0].src_w, parts[0].src_h) for p in parts):
-        # resolution changed mid-way: per-part layouts
-        pass
+    # One layout per source size: a live stream can switch resolution between recordings
+    # (e.g. 1088x1920 -> 544x960), and a crop made for the larger picture would not fit the
+    # smaller one.  The template's crop is scaled to each size, so the output looks the same.
+    layouts = {}
+    for p in parts:
+        key = (p.src_w, p.src_h)
+        if key not in layouts:
+            try:
+                layouts[key] = resolve_layout(spec, *key)
+            except LayoutError as e:
+                raise S.Blocked("layout", f"模板与素材尺寸不匹配（{key[0]}×{key[1]}）：{e}", "job_failed")
+    layout = layouts[(parts[0].src_w, parts[0].src_h)]
     ids = {layout.background_asset_id} | {s.asset_id for s in layout.stickers}
     ids.discard(None)
     asset_paths = {}
@@ -445,14 +450,15 @@ def _load_render_inputs(db, job: Job):
             raise S.Blocked("asset_missing", f"片尾视频 #{spec['outro']['asset_id']} 缺失", "job_failed")
         outro = a.path
     bgm = (bgm, outro)
-    return spec, parts, layout, asset_paths, fade, bgm
+    return spec, parts, layouts, asset_paths, fade, bgm
 
 
 def handle_rendering(job_id: int, hb) -> S.Outcome:
     with session_scope() as db:
         job = db.get(Job, job_id)
         enc = EncodeParams.from_settings(_snapshot(job).get("encode") or settings_store.get(db, "encode"))
-        spec, parts, layout, asset_paths, fade, (bgm, outro) = _load_render_inputs(db, job)
+        spec, parts, layouts, asset_paths, fade, (bgm, outro) = _load_render_inputs(db, job)
+        layout = layouts[(parts[0].src_w, parts[0].src_h)]
         disk_cfg = settings_store.get(db, "disk")
     wd = Path(job.work_dir)
     parts_dir = wd / "parts"
@@ -476,7 +482,7 @@ def handle_rendering(job_id: int, hb) -> S.Outcome:
             def prog(f, _base=done_us, _d=p.duration_us):
                 hb.set_progress((_base + f * _d) / total * 0.95)
             try:
-                rec = render_part(p, layout, asset_paths, enc, fade if p.fade_in or p.fade_out else 0,
+                rec = render_part(p, layouts[(p.src_w, p.src_h)], asset_paths, enc, fade if p.fade_in or p.fade_out else 0,
                                   parts_dir, cancel_check=_cancel_check(hb), on_progress=prog)
             except FFmpegError as e:
                 raise S.Retryable("render_failed", f"片段 {p.idx} 合成失败: {e}")
@@ -802,7 +808,8 @@ def _given_title(job: Job, channel_id: int, title: str) -> dict:
     raise S.Retryable("title_failed", "无法生成不重复的标题")
 
 
-def _gen_thumbnail(job: Job, title_info: dict, layout_crop: dict | None, spec: dict, bg_path: Path | None) -> dict:
+def _gen_thumbnail(job: Job, title_info: dict, layout_crop, spec: dict, bg_path: Path | None) -> dict:
+    """``layout_crop``: the video crop, or a function part -> crop (per source size)."""
     from PIL import Image
     from ..ai import providers as P
     from ..ai.thumbnail import compose_final, fallback_cover
@@ -896,15 +903,20 @@ def handle_generating(job_id: int, hb) -> S.Outcome:
         yt = settings_store.get(db, "youtube")
         db.expunge(job)
         db.expunge(src)
-    parts = json.loads((Path(job.work_dir) / "parts.json").read_text())
-    src_w, src_h = parts[0]["src_w"], parts[0]["src_h"]
-    layout = resolve_layout(spec, src_w, src_h)
+    crops: dict[tuple, dict] = {}
+
+    def crop_for(p: dict) -> dict:
+        # each recording's own size (the stream may have switched resolution)
+        key = (int(p["src_w"]), int(p["src_h"]))
+        if key not in crops:
+            crops[key] = resolve_layout(spec, *key).crop.as_dict()
+        return crops[key]
     is_short = job.kind == "short"
     given = ((job.config_snapshot or {}).get("upload") or {}).get("title") if job.kind == "upload" else ""
     title_info = (_given_title(job, job.channel_id, given) if given
                   else _gen_title(job, src, job.channel_id, short=is_short))
     # Shorts: the feed never shows a custom thumbnail, so no cover is generated
-    thumb = {"method": "none"} if is_short else _gen_thumbnail(job, title_info, layout.crop.as_dict(), spec, bg_path)
+    thumb = {"method": "none"} if is_short else _gen_thumbnail(job, title_info, crop_for, spec, bg_path)
 
     minutes = round(int(job.output["qc"]["duration_us"]) / US / 60)
     tags = list(dict.fromkeys(list(src.content_tags_ja or []) + list(src.content_tags_en or []) +

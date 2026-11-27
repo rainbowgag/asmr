@@ -251,6 +251,11 @@ PROCESSING 阶段查不到视频时的处理：
 
 video_deleted 时，任务页隐藏“立即重试”，只保留“重新上传”。从 v2.13.7 起，后端 `POST /jobs/{id}/retry` 不带 from_stage 时，如果 stage 是 PROCESSING、error_code 是 video_deleted，会直接走 `reupload()`；YouTube 返回 `still_exists` 时回落到普通重试。改动原因：4.flysub.org 的用户更新后还开着旧页面，一直点“立即重试”，但旧逻辑只会重新核对，永远不会成功。
 
+**分辨率中途变化（v2.13.8）**：4.flysub.org 任务 #3 的同一个直播源，前几场录像是 1088×1920，后一场是 544×960。以前 `_load_render_inputs` 只按 `parts[0]` 算一个 layout，判断分辨率变化的分支只有一个 `pass`，所以裁剪框超出画面，ffmpeg 报 crop “Invalid too big”。现在：
+- 按 `(src_w, src_h)` 分别 `resolve_layout`（`migrate_crop` 会把模板的裁剪等比例缩放到对应尺寸），每个 part 用自己尺寸的 layout。
+- 封面截帧时，`collect_frames` 的 `crop` 参数可以传函数，按 part 取对应的裁剪。
+- 测试：`test_media.py::test_render_part_after_resolution_switch`。
+
 **模板编辑器预览帧（v2.13.6）**：
 - `/sources/{id}/latest-frame` 和 `/uploads/{id}/frame` 接受 `?at_s=`，位置由 `files.pick_frame_at` 计算并限制在文件内。
 - 响应头新增 `X-Duration-S` 和 `X-At-S`。
