@@ -723,3 +723,81 @@ def test_pick_frame_at():
     assert pick_frame_at(60 * US, 33.5) == 33_500_000       # editor slider
     assert pick_frame_at(60 * US, 999) == 59_500_000        # clamped inside the file
     assert pick_frame_at(60 * US, -3) == 0
+
+def test_cover_retries_new_frames_then_fallback_prompt(world, monkeypatch, tmp_path):
+    """A failed AI cover is tried again on another frame (up to frame_attempts), then with the
+    fallback prompt; auth/quota errors stop at once (local cover)."""
+    import io
+    from types import SimpleNamespace
+    from app import settings_store
+    from app.ai import providers as P
+    from app.db import session_scope
+    from app.jobs import handlers as H
+    from app.models import MediaFile
+
+    with session_scope() as db:
+        mfs = db.scalars(select(MediaFile).where(MediaFile.source_id == world["source"]).order_by(MediaFile.seq)).all()
+        parts = [{"media_id": m.id, "media_path": m.path, "file_start_us": 0, "duration_us": int(m.duration_us),
+                  "session_id": m.session_id, "session_start_us": int(m.session_offset_us), "src_w": 540, "src_h": 960}
+                 for m in mfs]
+        old = settings_store.get(db, "ai_image")
+        settings_store.put(db, "ai_image", {"enabled": True, "daily_max_calls": 10000, "daily_budget_usd": 1000,
+                                            "frame_attempts": 5, "max_retries": 2,
+                                            "fallback_prompt": "FALLBACK {content_tags}"})
+    total = sum(p["duration_us"] for p in parts)
+
+    def run(name, behave):
+        wd = tmp_path / name
+        wd.mkdir()
+        (wd / "parts.json").write_text(json.dumps(parts))
+        calls = []
+
+        def fake(cfg, key, prompt, ref, extra_refs=()):
+            calls.append((prompt, Path(ref).name))
+            behave(prompt, len(calls))
+            im = Image.open(ref).convert("RGB").resize((1536, 1024))
+            buf = io.BytesIO()
+            im.save(buf, "PNG")
+            return P.AIResult(data=buf.getvalue(), request_id="r", latency_ms=1)
+
+        monkeypatch.setattr(P, "image_edit", fake)
+        job = SimpleNamespace(id=990000, work_dir=str(wd), source_id=world["source"],
+                              output={"qc": {"duration_us": total}})
+        meta = H._gen_thumbnail(job, {"title": "t"}, None, {"thumbnail": {"prompt": "MAIN"}}, None)
+        return meta, calls
+
+    try:
+        # 1) two failures, then the third frame works
+        def two_fail(prompt, n):
+            if n <= 2:
+                raise P.AIError("server", "boom", True)
+        meta, calls = run("a", two_fail)
+        assert meta["method"] == "ai" and len(calls) == 3 and all(p == "MAIN" for p, _ in calls)
+        assert len({f for _, f in calls}) == 3                       # a different frame each time
+        assert meta["frame"]["path"].endswith(calls[-1][1])          # the frame that worked is recorded
+
+        # 2) the main prompt fails on 5 frames -> fallback prompt
+        def main_fails(prompt, n):
+            if prompt == "MAIN":
+                raise P.AIError("refused", "content rejected", False)
+        meta, calls = run("b", main_fails)
+        assert [p for p, _ in calls] == ["MAIN"] * 5 + ["FALLBACK タッピング、tapping"]
+        assert len({f for p, f in calls if p == "MAIN"}) == 5
+        assert meta["method"] == "ai_fallback_prompt" and len(meta["ai_tries"]) == 6
+
+        # 3) everything fails -> local cover after 5 frames + max_retries fallback tries
+        def always(prompt, n):
+            raise P.AIError("server", "down", True)
+        meta, calls = run("c", always)
+        assert len(calls) == 5 + 2 and meta["method"] == "fallback" and meta["ai_error"]
+
+        # 4) auth error: another frame would fail the same way -> stop at once
+        def auth(prompt, n):
+            raise P.AIError("auth", "bad key", False)
+        meta, calls = run("d", auth)
+        assert len(calls) == 1 and meta["method"] == "fallback"
+    finally:
+        from app.notify import alerts
+        with session_scope() as db:
+            settings_store.replace(db, "ai_image", old)
+            alerts.resolve_alert(db, "ai_blocked", "ai", "image")

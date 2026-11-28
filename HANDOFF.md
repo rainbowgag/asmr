@@ -261,6 +261,15 @@ video_deleted 时，任务页隐藏“立即重试”，只保留“重新上传
 - 响应头新增 `X-Duration-S` 和 `X-At-S`。
 - 编辑器滑块选中的秒数同时作为 preview-frame / preview-clip 的 `at_s`。preview-frame 只需 1 秒，可以选到接近结尾的帧。
 
+**AI 封面重试（v2.13.9）**，代码在 `handlers._gen_thumbnail`：
+- 截帧数取 `max(thumbnail.frames, 2 × ai_image.frame_attempts)`（多截一些备用，因为解码失败或全黑的帧会被丢弃），用 `frames.rank_frames` 排序：先按是否通过亮度/清晰度检查，再按清晰度从高到低。
+- 主提示词依次在第 1…N 帧上各试一次，N = `frame_attempts`，默认 5，取值 1–10。
+- 都失败时，用 `ai_image.fallback_prompt` 在最佳帧上最多试 `max_retries` 次，输入同样是截图加参考图。提示词为空时跳过这一步，最后都不行才用 `fallback_cover`。
+- AIError 的 kind 为 auth/quota/config，或当天预算用完（`_StopAI`）时，立即停止，不再换帧。
+- 生成结果写进 `thumbnail.json`：`method` 取 ai / ai_fallback_prompt / fallback，`ai_tries` 记录每次尝试的提示词类别、帧时间和错误。
+- `fallback_prompt` 和 `prompt` 用同一套变量白名单校验。
+- 测试：`test_pipeline.py::test_cover_retries_new_frames_then_fallback_prompt`。
+
 ### 7.4 其他已知限制
 
 - 抖音网页接口可能变化，备用方案是 `plugins/` 外部解析脚本。

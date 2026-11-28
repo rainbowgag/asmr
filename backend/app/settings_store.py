@@ -31,6 +31,12 @@ DEFAULT_COVER_PROMPT = (
     "不新增截图没有的人物、工具或行为，不绘制文字，不加入水印。真实内容标签为 {content_tags}。"
     "不同任务保持风格一致，但以本次截图为准。"
 )
+# used after the cover prompt failed on several frames (e.g. the screenshots keep being refused)
+DEFAULT_COVER_FALLBACK_PROMPT = (
+    "制作一张 16:9 的 ASMR YouTube 封面。画面安静、柔和、整洁，低饱和暖色和柔和光线，"
+    "以耳机、麦克风等 ASMR 道具营造放松的聆听氛围，构图简洁，预留左侧文字空间。"
+    "不出现真实人物，不绘制文字，不加入水印。内容标签为 {content_tags}。"
+)
 
 # the built-in Shorts title prompt up to v2.13.0 (always Japanese).  A panel still holding
 # exactly this text is treated as "no own Shorts prompt": Shorts follow the title prompt.
@@ -132,6 +138,10 @@ DEFAULTS: dict[str, Any] = {
         "cost_per_call_usd": 0.07,
         "prompt": DEFAULT_COVER_PROMPT,
         "prompt_version": "cover-v1",
+        # a failed cover is tried again on another video frame, up to frame_attempts frames;
+        # then once more with fallback_prompt (empty: go straight to the local fallback cover)
+        "frame_attempts": 5,
+        "fallback_prompt": DEFAULT_COVER_FALLBACK_PROMPT,
         "reference_asset_id": None,
         # qwen_comfy adapter (self-hosted Qwen-Image): seed 0 = a random seed per cover
         "qwen": {"steps": 25, "cfg": 1.0, "resolution": 1024, "seed": 0, "negative_prompt": ""},        # optional reference image, sent with the video screenshot

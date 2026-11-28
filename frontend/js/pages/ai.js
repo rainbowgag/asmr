@@ -131,6 +131,12 @@ function ProviderCard({ kind, cfg, setCfg, secrets, onSave }) {
     <${Field} label=${isImg ? '封面提示词' : '标题提示词'} hint=${isImg ? '封面画面和封面上的文字完全由这里的提示词决定（想要什么文字、写在哪、什么风格都写进提示词；不要文字就写“不要任何文字”），系统不附加任何内部提示词，也不再另外叠加文字。可用变量：{content_tags} {duration_minutes} {title_ja}；模板里可单独覆盖' : '可用变量：{content_tags} {duration_minutes} {source_description} {target_min} {target_max} {hard_limit} {no_talking_note}'}>
       <textarea style="min-height:140px" value=${c.prompt} onInput=${(e) => set('prompt', e.target.value)} /><//>
     ${isImg && html`<${CoverPreview} prompt=${c.prompt} onSave=${onSave} />`}
+    ${isImg && html`<div class="fields-2" style="align-items:start">
+      <${Field} label="封面备用提示词" hint="上面的封面提示词连续在不同截图上失败后才用它（比如截图一直被接口拒绝）：同样附带最清晰的截图和参考图，只换成这段提示词。留空则直接用本地备用封面。可用变量同上">
+        <textarea style="min-height:110px" value=${c.fallback_prompt ?? ''} onInput=${(e) => set('fallback_prompt', e.target.value)} /><//>
+      <${Field} label="换帧重试次数" hint="封面生成失败时，每次换视频里另一帧截图重新生成，最多这么多次（1–10），之后改用备用提示词">
+        <input type="number" min="1" max="10" value=${c.frame_attempts ?? 5} onInput=${(e) => set('frame_attempts', Math.max(1, Math.min(10, +e.target.value || 5)))} /><//>
+    </div>`}
     <div class="fields-2">
       <${Field} label="提示词版本号" hint="修改提示词后建议更新，便于在调用记录里区分"><input value=${c.prompt_version} onInput=${(e) => set('prompt_version', e.target.value)} /><//>
       <${Field} label="超时（秒）"><input type="number" value=${c.timeout_s} onInput=${(e) => set('timeout_s', +e.target.value)} /><//>

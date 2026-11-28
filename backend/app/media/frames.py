@@ -87,6 +87,13 @@ def collect_frames(parts: list[dict], n: int, out_dir: Path, crop,
     return res
 
 
+def rank_frames(frames: list[FrameCandidate]) -> list[FrameCandidate]:
+    """Usable frames, best first: frames that pass the brightness/sharpness check (sharpest
+    first), then the rest that could at least be decoded.  Cover attempts walk this list."""
+    pool = [f for f in frames if f.ok or (Path(f.path).exists() and f.brightness > 0)]
+    return sorted(pool, key=lambda f: (f.ok, f.sharpness), reverse=True)
+
+
 def best_frame(frames: list[FrameCandidate]) -> FrameCandidate | None:
     good = [f for f in frames if f.ok]
     pool = good or [f for f in frames if Path(f.path).exists() and f.brightness > 0]

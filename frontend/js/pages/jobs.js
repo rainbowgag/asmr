@@ -84,7 +84,7 @@ export function JobDetail({ id }) {
       </div>
       <div class="card"><h2>封面</h2>
         ${j.has_thumbnail ? html`<img class="thumb" src=${`/api/v1/jobs/${id}/thumbnail?t=${j.updated_at}`} />
-          <div class="muted small" style="margin-top:6px">${meta?.thumbnail?.method === 'ai' ? 'AI 参考截图生成' : '本地备用封面'} · ${meta?.thumbnail?.width}×${meta?.thumbnail?.height} · ${fmtBytes(meta?.thumbnail?.bytes)}
+          <div class="muted small" style="margin-top:6px">${({ ai: 'AI 参考截图生成', ai_fallback_prompt: 'AI 备用提示词生成' })[meta?.thumbnail?.method] || '本地备用封面'}${(meta?.thumbnail?.ai_tries || []).length > 1 ? `（共尝试 ${meta.thumbnail.ai_tries.length} 次）` : ''} · ${meta?.thumbnail?.width}×${meta?.thumbnail?.height} · ${fmtBytes(meta?.thumbnail?.bytes)}
           ${meta?.thumbnail?.ai_error && html`<div style="color:var(--warn)">AI 失败原因：${meta.thumbnail.ai_error}</div>`}
           ${meta?.thumbnail?.frame && html`<div>截图位置：成片 ${fmtDur(meta.thumbnail.frame.output_time_us)} · 原录像会话 #${meta.thumbnail.frame.session_id} ${fmtDur(meta.thumbnail.frame.session_time_us)}</div>`}</div>
           ${!pub?.video_id && html`<div class="row" style="margin-top:8px"><${Btn} sm onClick=${() => retry('GENERATING')}>重新生成标题和封面<//></div>`}` : html`<div class="empty">尚未生成</div>`}

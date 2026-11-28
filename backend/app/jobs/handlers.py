@@ -24,7 +24,7 @@ from ..core.geometry import LayoutError, resolve_layout
 from ..core.selection import select_ranges
 from ..db import session_scope, utcnow
 from ..media.ffmpeg import Cancelled, FFmpegError, sha256_file
-from ..media.frames import best_frame, collect_frames
+from ..media.frames import collect_frames, rank_frames
 from ..media.qc import residual_speech_check, technical_check
 from ..media.render import (EncodeParams, Part, concat_parts, mix_bgm, part_done, plan_parts, render_outro_part,
                             render_part)
@@ -808,6 +808,10 @@ def _given_title(job: Job, channel_id: int, title: str) -> dict:
     raise S.Retryable("title_failed", "无法生成不重复的标题")
 
 
+class _StopAI(Exception):
+    """Cover generation should not try another frame / prompt (auth, quota, budget)."""
+
+
 def _gen_thumbnail(job: Job, title_info: dict, layout_crop, spec: dict, bg_path: Path | None) -> dict:
     """``layout_crop``: the video crop, or a function part -> crop (per source size)."""
     from PIL import Image
@@ -841,47 +845,82 @@ def _gen_thumbnail(job: Job, title_info: dict, layout_crop, spec: dict, bg_path:
     else:
         frame_parts = parts
         crop = layout_crop
-    frames = collect_frames(frame_parts, int(tcfg.get("frames", 5)), wd / "frames", crop)
-    best = best_frame(frames)
-    if best is None:
+    # a failed cover is tried again on another frame: collect spare candidates, since some
+    # positions can be undecodable or black and are dropped by rank_frames
+    frame_tries = max(1, min(10, int(icfg.get("frame_attempts", 5))))
+    want = int(tcfg.get("frames", 5))
+    if icfg.get("enabled"):
+        want = max(want, frame_tries * 2)
+    frames = collect_frames(frame_parts, want, wd / "frames", crop)
+    ranked = rank_frames(frames)
+    if not ranked:
         raise S.Retryable("no_frame", "无法截取可用画面")
+    best = ranked[0]
     W, H, max_b = int(tcfg["width"]), int(tcfg["height"]), int(tcfg["max_bytes"])
     method, err_msg = "fallback", ""
     base_img = None
+    tries: list[dict] = []
     if icfg.get("enabled") and (key or not P.needs_key(icfg)) and budget_ok:
-        prompt = (tspec.get("prompt") or icfg["prompt"]).format(
-            content_tags=tags, duration_minutes=round(int(job.output["qc"]["duration_us"]) / US / 60),
-            title_ja=title_info["title"])
+        fmt = {"content_tags": tags, "duration_minutes": round(int(job.output["qc"]["duration_us"]) / US / 60),
+               "title_ja": title_info["title"]}
+        prompt = (tspec.get("prompt") or icfg["prompt"]).format(**fmt)
+        fb_prompt = (icfg.get("fallback_prompt") or "").strip()
         # the user's prompt alone decides the picture: nothing is appended to it.
         # image 1 = the video screenshot, image 2 = the reference image from AI settings
         refs = [db_ref_path] if db_ref_path is not None else []
         import io
-        for attempt in range(int(icfg.get("max_retries", 3))):
+
+        def attempt(p: str, frame, label: str) -> bool:
+            """One cover request; False on failure.  Raises _StopAI when retrying is pointless."""
+            nonlocal base_img, err_msg
+            with session_scope() as db:
+                if not _ai_budget_ok(db, "image", icfg):
+                    raise _StopAI("今日图片 AI 预算或次数已用完")
             try:
-                res = P.image_edit(icfg, key, prompt, Path(best.path), refs)
-                base_img = Image.open(io.BytesIO(res.data)).convert("RGB")
-                raw = wd / "thumbnail_ai.png"
-                base_img.save(raw)
-                with session_scope() as db:
-                    _log_ai(db, job.id, "image", icfg, "ok", res=res, result_path=str(raw))
-                    alerts.resolve_alert(db, "ai_blocked", "ai", "image")
-                method = "ai"
-                break
+                res = P.image_edit(icfg, key, p, Path(frame.path), refs)
+                img = Image.open(io.BytesIO(res.data)).convert("RGB")
             except Exception as e:  # noqa: BLE001
                 err_msg = str(e)[:300]
+                tries.append({"prompt": label, "output_time_us": frame.output_time_us, "error": err_msg})
                 with session_scope() as db:
                     _log_ai(db, job.id, "image", icfg, "error", err=e)
                     if isinstance(e, P.AIError) and e.kind in ("auth", "quota", "config"):
                         alerts.raise_alert(db, "ai_blocked", "ai", "image", str(e), severity="warning",
                                            object_name="图片 AI", detail={"job_id": job.id,
                                                                          "action": "已改用本地备用封面"})
-                if isinstance(e, P.AIError) and not e.retryable:
+                        raise _StopAI(err_msg) from e   # another frame or prompt would fail the same way
+                return False
+            raw = wd / "thumbnail_ai.png"
+            img.save(raw)
+            base_img = img
+            tries.append({"prompt": label, "output_time_us": frame.output_time_us, "ok": True})
+            with session_scope() as db:
+                _log_ai(db, job.id, "image", icfg, "ok", res=res, result_path=str(raw))
+                alerts.resolve_alert(db, "ai_blocked", "ai", "image")
+            return True
+
+        try:
+            # 1) the cover prompt, each time on a different frame (best frames first)
+            for i in range(frame_tries):
+                fr = ranked[i % len(ranked)]
+                if attempt(prompt, fr, "main"):
+                    best, method = fr, "ai"
                     break
+            # 2) still nothing: the fallback prompt (same screenshot + reference image inputs)
+            if base_img is None and fb_prompt:
+                p2 = fb_prompt.format(**fmt)
+                for _ in range(max(1, int(icfg.get("max_retries", 3)))):
+                    if attempt(p2, best, "fallback"):
+                        method = "ai_fallback_prompt"
+                        break
+        except _StopAI as e:
+            err_msg = str(e)[:300]
     if base_img is None:
         base_img = fallback_cover(Path(best.path), bg_path, W, H)
     # no text is laid over the picture: any text on the cover comes from the user's prompt
     info = compose_final(base_img, "", {}, None, W, H, out, max_b, add_text=False)
-    meta = {**info, "method": method, "ai_error": err_msg, "sha256": sha256_file(out),
+    meta = {**info, "method": method, "ai_error": err_msg if method == "fallback" else "", "ai_tries": tries,
+            "sha256": sha256_file(out),
             "frame": {"path": best.path, "media_id": best.media_id, "file_time_us": best.file_time_us,
                       "session_id": best.session_id, "session_time_us": best.session_time_us,
                       "output_time_us": best.output_time_us}}

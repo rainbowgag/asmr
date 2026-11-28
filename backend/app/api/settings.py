@@ -79,13 +79,16 @@ def _validate(key: str, v: dict) -> None:
         if key == "ai_image" and v.get("adapter") not in (None, "openai_edit", "openai_generate", "async_json", "qwen_comfy",
                                                                      "ark_seedream"):
             raise APIError(422, "invalid", "图片适配器无效")
-        if "prompt" in v:
-            allowed = {"content_tags", "duration_minutes", "title_ja", "source_description", "target_min",
-                       "target_max", "hard_limit", "no_talking_note"}
-            used = set(re.findall(r"\{(\w+)\}", v["prompt"]))
-            bad = used - allowed
-            if bad:
-                raise APIError(422, "invalid", f"提示词只能使用白名单变量，发现：{', '.join(bad)}")
+        if key == "ai_image":
+            rng("frame_attempts", 1, 10)
+        allowed = {"content_tags", "duration_minutes", "title_ja", "source_description", "target_min",
+                   "target_max", "hard_limit", "no_talking_note"}
+        for pk in ("prompt", "fallback_prompt"):
+            if pk in v:
+                used = set(re.findall(r"\{(\w+)\}", str(v[pk] or "")))
+                bad = used - allowed
+                if bad:
+                    raise APIError(422, "invalid", f"提示词只能使用白名单变量，发现：{', '.join(bad)}")
     elif key == "thumbnail":
         if "text_mode" in v and v["text_mode"] not in ("fixed", "ai", "none"):
             raise APIError(422, "invalid", "封面文字方式只能是 fixed / ai / none")
