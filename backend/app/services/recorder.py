@@ -63,6 +63,25 @@ def in_record_window(pipe: dict, now: datetime | None = None) -> bool:
     return now.hour * 60 + now.minute >= _minutes(pipe.get("record_window_start", "20:00"))
 
 
+def local_day_bounds(now: datetime | None = None) -> tuple[datetime, datetime]:
+    """Start of today and of tomorrow (local midnight, settings timezone) as UTC times."""
+    tz = ZoneInfo(get_settings().timezone)
+    local = (now or datetime.now(timezone.utc)).astimezone(tz)
+    start = local.replace(hour=0, minute=0, second=0, microsecond=0)
+    nxt = (start + timedelta(days=1, hours=2)).replace(hour=0)   # safe across DST changes
+    return start.astimezone(timezone.utc), nxt.astimezone(timezone.utc)
+
+
+def recorded_today_us(db, since: datetime) -> dict[int, int]:
+    """Live-recorded material per source whose segments closed since ``since``
+    (uploaded files and library items do not count)."""
+    rows = db.execute(select(MediaFile.source_id, func.coalesce(func.sum(MediaFile.duration_us), 0))
+                      .join(RecordingSession, RecordingSession.id == MediaFile.session_id)
+                      .where(RecordingSession.is_upload.is_(False), MediaFile.closed_at >= since)
+                      .group_by(MediaFile.source_id))
+    return {int(sid): int(total) for sid, total in rows if sid is not None}
+
+
 class Recorder:
     def __init__(self):
         self.active: dict[int, Active] = {}
@@ -187,6 +206,9 @@ class Recorder:
             pipe = settings_store.get(db, "pipeline")
             conc = int(pipe.get("record_concurrency", 1) or 1)
             limit_us = int(float(pipe.get("record_max_minutes", 0) or 0) * 60 * US)
+            daily_us = int(float(pipe.get("record_daily_max_minutes", 0) or 0) * 60 * US)
+            day_start, day_next = local_day_bounds()
+            today = recorded_today_us(db, day_start) if daily_us else {}
         allowed_now = in_record_window(pipe)
         min_free = float(disk.get("min_free_gb", 10))
         free = disk_free_gb()
@@ -198,10 +220,14 @@ class Recorder:
             want_stop = (not enabled) or state in ("OFFLINE", "PAUSED", "AUTH_REQUIRED") or free < min_free / 3
             recorded_us = a.run_offset_us + int((time.time() - a.proc.started_at) * US)
             capped = bool(limit_us) and recorded_us >= limit_us
-            if capped:
+            # today's total: registered segments + the part of this run not registered yet
+            run_us = int((time.time() - a.proc.started_at) * US)
+            day_full = bool(daily_us) and today.get(sid, 0) + max(0, run_us - a.last_end_us) >= daily_us
+            if capped or day_full:
                 want_stop = True
             if want_stop and a.proc.alive():
-                log.info("source %s: stopping recording (state=%s free=%.1fGB capped=%s)", sid, state, free, capped)
+                log.info("source %s: stopping recording (state=%s free=%.1fGB capped=%s day_full=%s)",
+                         sid, state, free, capped, day_full)
                 a.proc.stop_record()
             if not a.proc.alive():
                 self._register(a, a.proc.list_closed_segments())
@@ -230,6 +256,15 @@ class Recorder:
                             s2.state = "LIVE"
                     self.retry_at[sid] = time.time() + 300
                     log.info("source %s: recording time limit reached (%.1f min)", sid, recorded_us / 60e6)
+                elif day_full:
+                    # today's recording allowance is used up: pause until local midnight; the
+                    # session stays open so tomorrow's run of the same broadcast continues it
+                    with session_scope() as db:
+                        s2 = db.get(LiveSource, sid)
+                        if s2.state == "RECORDING":
+                            s2.state = "LIVE"
+                    self.retry_at[sid] = time.time() + 60
+                    log.info("source %s: daily recording limit reached, next start after %s", sid, day_next)
                 else:
                     with session_scope() as db:
                         s2 = db.get(LiveSource, sid)
@@ -264,6 +299,8 @@ class Recorder:
                 continue
             if time.time() < self.retry_at.get(sid, 0):
                 continue
+            if daily_us and today.get(sid, 0) >= daily_us:
+                continue      # re-checked every tick, so raising the limit takes effect at once
             with session_scope() as db:
                 src = db.get(LiveSource, sid)
                 db.expunge(src)

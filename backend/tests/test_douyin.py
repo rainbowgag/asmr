@@ -265,6 +265,118 @@ def test_record_time_limit_caps_session(database):
         settings_store.put(db, "pipeline", {"record_max_minutes": 0})
 
 
+def test_daily_record_limit(database, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from sqlalchemy import select
+    from app import settings_store
+    from app.db import session_scope, utcnow
+    from app.models import LiveSource, MediaFile, RecordingSession
+    from app.services import recorder as R
+    # local day = Asia/Shanghai: 2026-10-27 00:30 local is 2026-10-26 16:30 UTC
+    start, nxt = R.local_day_bounds(datetime(2026, 10, 26, 16, 30, tzinfo=timezone.utc))
+    assert start == datetime(2026, 10, 26, 16, 0, tzinfo=timezone.utc) and nxt - start == timedelta(days=1)
+    with session_scope() as db:
+        settings_store.put(db, "pipeline", {"record_daily_max_minutes": 180})
+        s = LiveSource(platform="douyin", room_id="555000399", url="https://live.douyin.com/555000399",
+                       enabled=True, state="RECORDING")
+        db.add(s)
+        db.flush()
+        sess = RecordingSession(source_id=s.id, live_key="kday", started_at=utcnow(), status="active")
+        up = RecordingSession(source_id=s.id, live_key="upload-x", started_at=utcnow(), status="ended",
+                              is_upload=True)
+        db.add_all([sess, up])
+        db.flush()
+        db.add(MediaFile(source_id=s.id, session_id=sess.id, run_no=0, seq=0, path="/nonexistent/d0.ts",
+                         session_offset_us=0, duration_us=170 * 60 * R.US, status="ok", closed_at=utcnow()))
+        # an uploaded recording does not count towards the daily limit
+        db.add(MediaFile(source_id=s.id, session_id=up.id, run_no=0, seq=0, path="/nonexistent/d1.ts",
+                         session_offset_us=0, duration_us=300 * 60 * R.US, status="ok", closed_at=utcnow()))
+        sid, sess_id = s.id, sess.id
+    monkeypatch.setattr(R, "disk_free_gb", lambda: 100.0)
+    rec = R.Recorder()
+    started = []
+    monkeypatch.setattr(rec, "start", lambda src: started.append(src.id))
+    p = R.Active(sid, sess_id, 1, 171 * 60 * R.US, _FakeProc(started_ago_s=5 * 60))
+    rec.active[sid] = p
+    rec.tick()
+    assert not p.proc.stopped and sid in rec.active          # 170 + 5 min < 180
+    p.proc.started_at -= 6 * 60
+    rec.tick()
+    assert p.proc.stopped and sid not in rec.active           # 170 + 11 min: today's allowance used up
+    with session_scope() as db:
+        assert db.get(RecordingSession, sess_id).status == "active"   # tomorrow continues this broadcast
+        assert db.get(LiveSource, sid).state == "LIVE"
+        db.add(MediaFile(source_id=sid, session_id=sess_id, run_no=1, seq=0, path="/nonexistent/d2.ts",
+                         session_offset_us=171 * 60 * R.US, duration_us=11 * 60 * R.US, status="ok",
+                         closed_at=utcnow()))
+    rec.retry_at.clear()
+    rec.tick()
+    assert sid not in started                                 # still today: not started again
+    with session_scope() as db:
+        settings_store.put(db, "pipeline", {"record_daily_max_minutes": 0})
+    rec.tick()
+    assert sid in started                                     # limit off: records again
+    with session_scope() as db:
+        db.get(LiveSource, sid).enabled = False
+        settings_store.put(db, "pipeline", {"record_daily_max_minutes": 180})
+        # leave nothing for later tests' VAD / planning to pick up
+        for f in db.scalars(select(MediaFile).where(MediaFile.source_id == sid)):
+            f.status = "deleted"
+        for x in db.scalars(select(RecordingSession).where(RecordingSession.source_id == sid)):
+            x.status = "ended"
+
+
+def test_published_sources_kept_at_most_three_days(database, tmp_path):
+    from datetime import timedelta
+    from sqlalchemy import select
+    from app.db import session_scope, utcnow
+    from app.jobs import cleanup
+    from app.models import Job, LiveSource, MediaFile, RangeReservation, RecordingSession
+    MIN = 60 * 1_000_000
+    now = utcnow()
+    with session_scope() as db:
+        s = LiveSource(platform="douyin", room_id="555000499", url="https://live.douyin.com/555000499",
+                       enabled=False, state="OFFLINE")
+        db.add(s)
+        db.flush()
+        sess = RecordingSession(source_id=s.id, live_key="kret", started_at=now - timedelta(days=4),
+                                ended_at=now - timedelta(days=1), status="ended")
+        db.add(sess)
+        db.flush()
+        files = {}
+        for name, start, age in (("old", 0, 4), ("new", 10, 1), ("busy", 20, 4)):
+            path = tmp_path / f"{name}.ts"
+            path.write_bytes(b"x" * 1000)
+            mf = MediaFile(source_id=s.id, session_id=sess.id, run_no=0, seq=start, path=str(path),
+                           session_offset_us=start * MIN, duration_us=10 * MIN, status="ok", vad_status="done",
+                           closed_at=now - timedelta(days=age))
+            db.add(mf)
+            db.flush()
+            files[name] = mf.id
+        posted = Job(source_id=s.id, stage="SCHEDULED", config_snapshot={}, output={})       # on YouTube
+        uploading = Job(source_id=s.id, stage="UPLOADING", config_snapshot={}, output={})    # not yet
+        db.add_all([posted, uploading])
+        db.flush()
+        db.add_all([RangeReservation(job_id=posted.id, source_id=s.id, session_id=sess.id, start_us=0,
+                                     end_us=20 * MIN, timeline_order=0, state="consumed"),
+                    RangeReservation(job_id=uploading.id, source_id=s.id, session_id=sess.id, start_us=20 * MIN,
+                                     end_us=30 * MIN, timeline_order=0, state="consumed")])
+        jobs = (posted.id, uploading.id)
+    cleanup.run()
+    with session_scope() as db:
+        st = {k: db.get(MediaFile, v).status for k, v in files.items()}
+        assert st == {"old": "deleted", "new": "ok", "busy": "ok"}, st
+        assert not (tmp_path / "old.ts").exists() and (tmp_path / "new.ts").exists()
+        # later tests expect no other jobs in the database
+        for r in db.scalars(select(RangeReservation).where(RangeReservation.job_id.in_(jobs))):
+            db.delete(r)
+        db.flush()
+        for j in jobs:
+            db.delete(db.get(Job, j))
+        for v in files.values():
+            db.get(MediaFile, v).status = "deleted"
+
+
 def test_record_window_hours():
     from datetime import datetime, timezone
     from app.services.recorder import in_record_window

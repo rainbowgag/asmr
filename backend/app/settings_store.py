@@ -77,6 +77,7 @@ DEFAULTS: dict[str, Any] = {
         "record_segment_seconds": 900,
         "record_concurrency": 1,
         "record_max_minutes": 0,           # 0 = record the whole broadcast
+        "record_daily_max_minutes": 180,   # per source per local day; 0 = no daily limit
         "record_mode": "always",           # always: record whenever live | window: start only after a daily time
         "record_window_start": "20:00",    # local time (TIMEZONE); runs until record_max_minutes / stream end
         "check_jitter_s": 15,
@@ -102,10 +103,11 @@ DEFAULTS: dict[str, Any] = {
         "max_replans": 2,
     },
     "retention": {
-        "unconsumed_days": 7,
+        "unconsumed_days": 3,
         "consumed_hours": 48,
+        "published_source_days": 3,        # source recordings of an uploaded video: deleted after this
         "intermediate_hours": 24,
-        "final_days": 7,
+        "final_days": 3,
         "failed_keep": True,
     },
     "disk": {"min_free_gb": 10, "reserve_factor": 1.5, "recording_mbps_estimate": 4.0},

@@ -43,6 +43,7 @@ function pct(v) { return v == null ? 0 : Math.max(0, Math.min(100, v)); }
 function DurationSettings() {
   const [p, setP] = useState(null);
   const [rec, setRec] = useState('');
+  const [day, setDay] = useState('180');
   const [tgt, setTgt] = useState('');
   const [mode, setMode] = useState('always');
   const [ws, setWs] = useState('20:00');
@@ -52,7 +53,7 @@ function DurationSettings() {
   useEffect(() => {
     get('/settings').then((s) => {
       const pc = s.settings.pipeline; setP(pc);
-      setRec(String(pc.record_max_minutes || 0)); setTgt(String(Math.round(pc.target_seconds / 60 * 10) / 10));
+      setRec(String(pc.record_max_minutes || 0)); setDay(String(pc.record_daily_max_minutes ?? 180)); setTgt(String(Math.round(pc.target_seconds / 60 * 10) / 10));
       setMode(pc.record_mode || 'always'); setWs(pc.record_window_start || '20:00');
       setSf(pc.shortfall_policy || 'wait'); setSmin(String(Math.round((pc.short_min_seconds || 1800) / 60)));
       setSingle(!!pc.single_session);
@@ -60,12 +61,12 @@ function DurationSettings() {
   }, []);
   if (!p) return null;
   const save = async () => {
-    const r = Number(rec), t = Number(tgt);
-    if (!(r >= 0) || !(t >= 1)) { toast('请输入有效的分钟数（成片至少 1 分钟）', 'err'); return; }
+    const r = Number(rec), t = Number(tgt), dm = Number(day);
+    if (!(r >= 0) || !(t >= 1) || !(dm >= 0) || dm > 1440) { toast('请输入有效的分钟数（成片至少 1 分钟）', 'err'); return; }
     const target = Math.round(t * 60);
     if (mode === 'window' && !/^([01]\d|2[0-3]):[0-5]\d$/.test(ws)) { toast('开始时间格式为 HH:MM，例如 20:00', 'err'); return; }
     const sm = Math.max(1, Number(smin) || 5);
-    const body = { record_mode: mode, record_window_start: ws, record_max_minutes: r, target_seconds: target,
+    const body = { record_mode: mode, record_window_start: ws, record_max_minutes: r, record_daily_max_minutes: Math.round(dm), target_seconds: target,
       shortfall_policy: sf, short_min_seconds: Math.round(sm * 60), single_session: single,
       material_buffer_seconds: Math.max(target, Math.round(target * 1.08)) };
     if (target < 300) body.selection_tiers = [...new Set([Math.min(300, target), Math.min(120, target), Math.min(60, target), 30].filter((x) => x <= target))].sort((a, b) => b - a);
@@ -82,9 +83,11 @@ function DurationSettings() {
       ${mode === 'window' && html`<span class="row small" style="gap:6px;align-items:center">每天
         <input type="time" style="width:110px" value=${ws} onInput=${(e) => setWs(e.target.value)} /> 开始</span>`}
     </div>
-    <div class="row" style="gap:24px;align-items:flex-end">
+    <div class="row" style="gap:24px;align-items:flex-end;flex-wrap:wrap">
       <label class="field" style="margin:0"><span class="small muted">单场直播最多录制（分钟，0 = 录完整场）</span>
         <input class="num" style="width:140px" type="number" min="0" step="1" value=${rec} onInput=${(e) => setRec(e.target.value)} /></label>
+      <label class="field" style="margin:0"><span class="small muted">每个直播间每天最多录制（分钟，0 = 不限）</span>
+        <input class="num" style="width:140px" type="number" min="0" max="1440" step="10" value=${day} onInput=${(e) => setDay(e.target.value)} /></label>
       <label class="field" style="margin:0"><span class="small muted">每条成片时长（分钟）</span>
         <input class="num" style="width:140px" type="number" min="1" step="1" value=${tgt} onInput=${(e) => setTgt(e.target.value)} /></label>
       <label class="field" style="margin:0"><span class="small muted">素材不够一条成片时</span>
@@ -101,7 +104,7 @@ function DurationSettings() {
     <div class="muted small" style="margin-top:8px">${mode === 'window'
         ? `每天 ${ws}（北京时间）起，主播在播或之后开播就开始录；录满下面的时长上限或主播下播为止，过了午夜也不会中断。${ws} 之前开播的不录（当天 0 点重新计算）。`
         : '直播间一开播就自动开始录，下播自动停止。'}
-      到达录制上限后本场直播停止录制，下一场开播再录。成片从已录素材中挑选无人讲话的片段凑满所设时长；
+      到达单场上限后本场直播停止录制，下一场开播再录；当天累计录满每日上限后当天不再录，次日 0 点（北京时间）起继续。成片从已录素材中挑选无人讲话的片段凑满所设时长；
       素材达到成片时长的约 1.08 倍时开始制作。测试时可以设成“录 10 分钟、成片 3 分钟”。</div>
     ${warn && html`<div class="notice warn" style="margin-top:8px">录制时长比成片时长多不了多少：如果主播讲话较多，扣掉讲话后的素材可能凑不够一条成片。</div>`}
   </div>`;

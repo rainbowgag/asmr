@@ -83,10 +83,11 @@ function Storage() {
       <div class="fields-2">
         <${Field} label="未消费录制保留（天）" hint="仍可用的素材最长保留这么久">${N(r, setR, 'unconsumed_days', { step: 0.5 })}<//>
         <${Field} label="已消费原片在平台确认后保留（小时）">${N(r, setR, 'consumed_hours')}<//>
+        <${Field} label="已发布视频的源素材最多保留（天）" hint="视频已上传到 YouTube 的录制素材，录制满这么久就删除">${N(r, setR, 'published_source_days', { step: 0.5 })}<//>
         <${Field} label="中间片段保留（小时）">${N(r, setR, 'intermediate_hours')}<//>
         <${Field} label="成片发布后保留（天）">${N(r, setR, 'final_days', { step: 0.5 })}<//>
       </div>
-      <div class="notice info">失败或远端结果不确定的任务所需文件不会被自动删除。</div>
+      <div class="notice info">未上传成功、失败或远端结果不确定的任务所需文件不会被自动删除。</div>
       <${Btn} kind="primary" onClick=${saveR}>保存<//>
     </div>
     <div class="card"><h2>磁盘保护</h2>

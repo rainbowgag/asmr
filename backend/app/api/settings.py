@@ -39,6 +39,7 @@ def _validate(key: str, v: dict) -> None:
         rng("record_segment_seconds", 60, 3600)
         rng("record_concurrency", 1, 8)
         rng("record_max_minutes", 0, 24 * 60)
+        rng("record_daily_max_minutes", 0, 24 * 60)
         if "record_mode" in v and v["record_mode"] not in ("always", "window"):
             raise APIError(422, "invalid", "录制模式只能是 always 或 window")
         if "record_window_start" in v and not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", str(v["record_window_start"])):

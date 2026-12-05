@@ -20,6 +20,8 @@ from . import states as S
 log = logging.getLogger("cleanup")
 US = 1_000_000
 KEEP_HOLDS = {S.BLOCKED, S.UNKNOWN_REMOTE_RESULT, S.FAILED, S.RETRY_WAIT}
+# the video has been uploaded to YouTube
+POSTED_STAGES = {S.PROCESSING, S.SCHEDULED, S.PUBLISHED, S.READY_PRIVATE}
 
 
 def _rm(path: Path) -> int:
@@ -118,6 +120,7 @@ def run(dry_run: bool = False) -> dict:
         jobs_by_id = {j.id: j for j in db.scalars(select(Job))}
         sessions = {s.id: s for s in db.scalars(select(RecordingSession))}
         mat_cache: dict[int, material.SessionMaterial] = {}
+        pub_max = timedelta(days=float(ret.get("published_source_days", 3)))
         for f in db.scalars(select(MediaFile).where(MediaFile.status.in_(["ok", "bad"]))):
             if not f.closed_at:
                 continue
@@ -139,12 +142,18 @@ def run(dry_run: bool = False) -> dict:
                                                              RangeReservation.end_us > a)).all()
             keep = False
             consumed_done = False
+            published_old = False
             for r in resv:
                 j = jobs_by_id.get(r.job_id)
                 if r.state == "reserved":
                     keep = True
                     break
                 if j is None:
+                    continue
+                if j.stage in POSTED_STAGES and age > pub_max:
+                    # already on YouTube and older than the limit: the source goes, whatever the
+                    # job's state (the final video is what a re-upload needs)
+                    published_old = consumed_done = True
                     continue
                 if j.hold in KEEP_HOLDS or j.stage not in S.TERMINAL_STAGES:
                     keep = True    # still uploading / uncertain: keep recovery inputs
@@ -155,7 +164,7 @@ def run(dry_run: bool = False) -> dict:
                 consumed_done = True
             if keep:
                 continue
-            expired = age > timedelta(days=float(ret["unconsumed_days"]))
+            expired = published_old or age > timedelta(days=float(ret["unconsumed_days"]))
             if not expired:
                 sess = sessions.get(f.session_id)
                 if sess is None:

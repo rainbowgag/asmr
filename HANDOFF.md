@@ -34,7 +34,7 @@ v2.2 已部署在香港 VPS 并在线运行（长视频与 Shorts 都已实际�
 
 ## 2. 用户的功能要求（累计，按提出顺序归纳）
 
-- 中文管理面板；仪表盘可设置**录制时长上限**（`record_max_minutes`）。
+- 中文管理面板；仪表盘可设置**单场录制时长上限**（`record_max_minutes`）和**每日录制上限**（`record_daily_max_minutes`，默认 3 小时）。
 - 两种录制模式可切换：
   - `always`：每分钟检查，开播即录；
   - `window`：每天只设**开始时间**（`record_window_start`），该时间后到当天 24:00 之间开播才录；无结束时间（由时长上限控制）；正在录的不会被截断。
@@ -269,6 +269,15 @@ video_deleted 时，任务页隐藏“立即重试”，只保留“重新上传
 - 生成结果写进 `thumbnail.json`：`method` 取 ai / ai_fallback_prompt / fallback，`ai_tries` 记录每次尝试的提示词类别、帧时间和错误。
 - `fallback_prompt` 和 `prompt` 用同一套变量白名单校验。
 - 测试：`test_pipeline.py::test_cover_retries_new_frames_then_fallback_prompt`。
+
+**每日录制上限与素材保留（v2.14.0）**
+- `pipeline.record_daily_max_minutes`：每个直播源每天（`TIMEZONE` 的自然日）最多录多少分钟，默认 180，0 表示不限，取值 0–1440。仪表盘“录制设置”可改。
+- 计算方法：`recorder.recorded_today_us` 汇总当天 `closed_at` 的直播录制分段（`is_upload` 会话不算），加上正在录的这一段里还没登记的部分（`run_us - last_end_us`）。
+- 录满后停止录制，直播源回到 LIVE，会话保持 active（不标 capped），所以次日同一场直播继续录。每个 tick 都重新判断，调高上限立即生效。
+- 和 `record_max_minutes`（单场上限）互相独立，先到哪个就按哪个停。
+- 保留策略新增 `retention.published_source_days`，默认 3：素材所属任务已上传到 YouTube（stage 为 PROCESSING / SCHEDULED / PUBLISHED / READY_PRIVATE），且分段录制结束已超过这么多天，就删除原片，不管任务是否还在等公开或处于 hold。还没上传的任务用到的素材照旧保留。
+- 默认值调整：`unconsumed_days` 7→3，`final_days` 7→3。已在系统设置里保存过保留策略的面板保持原值，需要手动改。
+- 测试：`test_douyin.py::test_daily_record_limit`、`test_douyin.py::test_published_sources_kept_at_most_three_days`。
 
 ### 7.4 其他已知限制
 
