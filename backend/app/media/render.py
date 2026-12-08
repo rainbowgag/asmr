@@ -151,7 +151,12 @@ def build_part_args(part: Part, layout: Layout, asset_paths: dict[int, str], enc
     # After seeking into a live recording the first decodable video frame can
     # arrive up to ~2 s after the audio; start_time=0 repeats that frame back to
     # t=0 so the overlay never shows the bare background (black) at the start.
-    fc.append(f"[0:v]crop={c.w}:{c.h}:{c.x}:{c.y},scale={v.w}:{v.h}:flags=lanczos,setsar=1,"
+    # A live stream can change resolution in the middle of a file (1088x1920 -> 720x1270 seen
+    # on Douyin); FFmpeg then rebuilds the filters with the new size and a crop made for the
+    # probed size no longer fits.  Scaling to the probed size first keeps every frame at the
+    # size the layout was made for (a no-op pass-through while the size is unchanged).
+    norm = f"scale={part.src_w}:{part.src_h}:flags=lanczos," if part.src_w and part.src_h else ""
+    fc.append(f"[0:v]{norm}crop={c.w}:{c.h}:{c.x}:{c.y},scale={v.w}:{v.h}:flags=lanczos,setsar=1,"
               f"fps={fps}:start_time=0[vid]")
     fc.append(f"[bg][vid]overlay=x={v.x}:y={v.y}:shortest=1:eof_action=endall[c0]")
 

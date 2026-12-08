@@ -313,3 +313,34 @@ def test_render_part_after_resolution_switch(broadcast, tmp_path):
     rec = render_part(parts[0], low, {1: str(bg), 2: str(st)}, enc, 20, tmp_path)
     out = ffprobe(rec["path"])
     assert (out.width, out.height) == (1920, 1080)
+
+
+def test_render_part_with_resolution_switch_inside_file(broadcast, tmp_path):
+    """One recording file whose picture shrinks half-way (job 102 on 2.yaml.uk: 1088x1920 ->
+    720x1270 inside seg_00007.ts).  The crop made for the probed size must still fit."""
+    bg = make_background(tmp_path / "bg.png")
+    st = make_sticker(tmp_path / "st.png")
+    info = ffprobe(broadcast)
+    sw, sh = info.width * 2 // 3 // 2 * 2, info.height * 2 // 3 // 2 * 2
+    a, b = tmp_path / "a.ts", tmp_path / "b.ts"
+    # the second half continues the first half's timestamps, as in a live stream
+    for src_args, out in ((["-t", "3"], a),
+                          (["-t", "3", "-vf", f"scale={sw}:{sh}", "-output_ts_offset", "3"], b)):
+        pre = ["-ss", "3"] if out is b else []
+        subprocess.run(["ffmpeg", "-v", "error", "-y", *pre, "-i", str(broadcast), *src_args, "-c:v", "libx264",
+                        "-preset", "ultrafast", "-c:a", "aac", "-f", "mpegts", str(out)], check=True)
+    joined = tmp_path / "joined.ts"
+    joined.write_bytes(a.read_bytes() + b.read_bytes())    # how a live TS segment carries the switch
+    assert (ffprobe(joined).width, ffprobe(joined).height) == (info.width, info.height)
+    tpl = _template(info.width, info.height)
+    tpl["video"]["crop_source_px"] = {"x": info.width * 0.25, "y": info.height * 0.25,
+                                      "w": info.width * 0.7, "h": info.height * 0.7}
+    lay = resolve_layout(tpl, info.width, info.height)
+    assert lay.crop.x + lay.crop.w > sw            # would not fit the smaller second half
+    media = {1: [{"id": 9, "path": str(joined), "session_offset_us": 0, "duration_us": ffprobe(joined).duration_us,
+                  "width": info.width, "height": info.height, "audio_channels": 2, "run_no": 0}]}
+    enc = EncodeParams(preset="ultrafast")
+    parts = plan_parts([{"order": 0, "session_id": 1, "start_us": 1 * US, "end_us": 5 * US}], media, enc.fps)
+    rec = render_part(parts[0], lay, {1: str(bg), 2: str(st)}, enc, 20, tmp_path)
+    out = ffprobe(rec["path"])
+    assert (out.width, out.height) == (1920, 1080) and out.duration_us >= 3.9 * US

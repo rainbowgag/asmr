@@ -256,6 +256,10 @@ video_deleted 时，任务页隐藏“立即重试”，只保留“重新上传
 - 封面截帧时，`collect_frames` 的 `crop` 参数可以传函数，按 part 取对应的裁剪。
 - 测试：`test_media.py::test_render_part_after_resolution_switch`。
 
+**同一个录像文件内分辨率变化（v2.14.1）**：2.yaml.uk 任务 #102 片段 5，`seg_00007.ts` 探测为 1088×1920，播到一半推流降到 720×1270。v2.13.8 只处理了“不同文件分辨率不同”的情况；文件内变化时 ffmpeg 会用新尺寸重建滤镜，按探测尺寸算的 crop 就超出画面，同样报 “Invalid too big”。
+- 现在 `build_part_args` 在 crop 前先 `scale={src_w}:{src_h}`，把每一帧拉回探测尺寸。尺寸不变时 scale 直接透传，不增加开销；变化的部分按比例缩放（宽高比相同的降码率切换基本看不出差别）。
+- 测试：`test_media.py::test_render_part_with_resolution_switch_inside_file`（把两段不同尺寸的 TS 首尾拼接来模拟）。
+
 **模板编辑器预览帧（v2.13.6）**：
 - `/sources/{id}/latest-frame` 和 `/uploads/{id}/frame` 接受 `?at_s=`，位置由 `files.pick_frame_at` 计算并限制在文件内。
 - 响应头新增 `X-Duration-S` 和 `X-At-S`。
