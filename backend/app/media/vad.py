@@ -15,7 +15,12 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import os
+import signal
 import subprocess
+import tempfile
+import threading
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
@@ -28,6 +33,7 @@ SR = 16000
 CHUNK = 512                     # samples per model step (32 ms)
 CONTEXT = 64
 CHUNK_US = CHUNK * 1_000_000 // SR   # 32000 us
+STALL_S = 600                   # decoder gave no audio for this long: treat it as hung
 
 
 @dataclass
@@ -183,6 +189,14 @@ class FileResult:
     state_blob: bytes
 
 
+def _kill(proc: subprocess.Popen) -> None:
+    """Kill the decoder and anything it started (its own session), so the pipe closes."""
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError, OSError):
+        proc.kill()
+
+
 def analyze_file(path: str | Path, session_offset_us: int, cfg: VadConfig, *,
                  prev_state: bytes | None = None, model_path: str | None = None,
                  start_us: int = 0, duration_us: int | None = None,
@@ -201,17 +215,34 @@ def analyze_file(path: str | Path, session_offset_us: int, cfg: VadConfig, *,
     if duration_us:
         cmd += ["-t", f"{duration_us / 1e6:.6f}"]
     cmd += ["-vn", "-sn", "-dn", "-ac", "1", "-ar", str(SR), "-f", "s16le", "-acodec", "pcm_s16le", "pipe:1"]
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    # stderr goes to a file, never a pipe: a damaged recording makes FFmpeg print decode errors
+    # without end, and an unread stderr pipe fills up (~64 KB), FFmpeg blocks writing to it and
+    # this loop blocks reading stdout -- the media worker hung for days on one file that way.
+    err_file = tempfile.TemporaryFile()
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=err_file, start_new_session=True)
     errors: list[str] = []
     segs: list[Segment] = []
     base = session_offset_us + start_us
     block = CHUNK * 2 * 64  # ~2 s of audio per read
     odd = b""
     n_read = 0
+    # watchdog: no audio at all for STALL_S seconds -> the decoder is stuck, stop it
+    last = [time.monotonic()]
+    stalled = threading.Event()
+    done = threading.Event()
+
+    def watch() -> None:
+        while not done.wait(min(15, STALL_S)):
+            if time.monotonic() - last[0] > STALL_S and proc.poll() is None:
+                stalled.set()
+                _kill(proc)
+                return
+    threading.Thread(target=watch, daemon=True).start()
     try:
         assert proc.stdout is not None
         while True:
             buf = proc.stdout.read(block)
+            last[0] = time.monotonic()
             if not buf:
                 break
             buf = odd + buf
@@ -225,18 +256,22 @@ def analyze_file(path: str | Path, session_offset_us: int, cfg: VadConfig, *,
             n_read += arr.size
             vs.feed(arr, t_new, segs.append, on_prob)
             if cancel_check and n_read % (SR * 60) < arr.size and cancel_check():
-                proc.kill()
+                _kill(proc)
                 raise RuntimeError("cancelled")
         proc.wait(timeout=60)
-        assert proc.stderr is not None
-        err = proc.stderr.read().decode(errors="replace")
+        err_file.seek(0)
+        err = err_file.read(256 * 1024).decode(errors="replace")
         if err.strip():
             errors = [ln for ln in err.strip().splitlines() if ln.strip()][:50]
+        if stalled.is_set():
+            raise RuntimeError(f"ffmpeg decode stalled (no audio for {STALL_S} s): {' | '.join(errors[-3:])}")
         if proc.returncode not in (0, None):
             raise RuntimeError(f"ffmpeg decode failed ({proc.returncode}): {' | '.join(errors[-3:])}")
     finally:
+        done.set()
         if proc.poll() is None:
-            proc.kill()
+            _kill(proc)
+        err_file.close()
     end_t = session_offset_us + start_us + n_read * 1_000_000 // SR
     vs.flush_open(end_t, segs.append)
     vs.leftover = np.zeros(0, dtype=np.float32)

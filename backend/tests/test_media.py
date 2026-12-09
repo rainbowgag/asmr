@@ -56,6 +56,36 @@ def test_vad_state_continues_across_files(broadcast, tmp_path):
     assert any(s <= pa.duration_us <= e for s, e in merged)
 
 
+def _fake_ffmpeg(monkeypatch, tmp_path, body: str):
+    import dataclasses
+    from app.config import get_settings
+    script = tmp_path / "fake_ffmpeg.sh"
+    script.write_text("#!/bin/sh\n" + body + "\n")
+    script.chmod(0o755)
+    s = dataclasses.replace(get_settings(), ffmpeg_bin=str(script))
+    monkeypatch.setattr(vad, "get_settings", lambda: s)
+
+
+def test_vad_survives_flood_of_decode_errors(monkeypatch, tmp_path):
+    """3.flysub.org: a damaged recording made FFmpeg print errors without end; the unread
+    stderr pipe filled up and the media worker hung for 3 days.  300 KB of errors, then audio."""
+    _fake_ffmpeg(monkeypatch, tmp_path,
+                 "head -c 300000 /dev/zero | tr '\\0' 'x' | fold -w 100 >&2\n"
+                 "head -c 64000 /dev/zero")                       # 2 s of 16 kHz s16 silence
+    r = vad.analyze_file(tmp_path / "any.ts", 0, CFG)
+    assert abs(r.decoded_us - 2 * US) < 0.05 * US and r.decode_errors and r.segments == []
+
+
+def test_vad_stops_a_stalled_decoder(monkeypatch, tmp_path):
+    import time
+    _fake_ffmpeg(monkeypatch, tmp_path, "head -c 32000 /dev/zero\nsleep 120")
+    monkeypatch.setattr(vad, "STALL_S", 1)
+    t = time.monotonic()
+    with pytest.raises(RuntimeError, match="stalled"):
+        vad.analyze_file(tmp_path / "any.ts", 0, CFG)
+    assert time.monotonic() - t < 20
+
+
 def _template(src_w, src_h, bg_id=1, st_id=2):
     box_h = 1080
     box_w = round(src_w / src_h * box_h)
