@@ -116,6 +116,37 @@ def test_migrate_crop_aspect_change_blocks():
         g.migrate_crop(g.Rect(0, 0, 1080, 1920), 1080, 1920, 1920, 1080)
 
 
+def test_migrate_crop_aspect_change_adapts_for_live():
+    """5.ylove.cc: a Shorts template made on 1920x1088 footage, the broadcast switched to 1440x1088."""
+    strip = g.Rect(654, 0, 612, 1088)                         # vertical strip, centre x = 960
+    c = g.migrate_crop(strip, 1920, 1088, 1440, 1088, adapt=True)
+    assert (c.w, c.h) == pytest.approx((612, 1088))           # same size: it still fits
+    assert c.x + c.w / 2 == pytest.approx(720)                # same relative position (centre)
+    full = g.migrate_crop(g.Rect(0, 0, 1920, 1088), 1920, 1088, 1440, 1088, adapt=True)
+    assert (full.w, full.h) == pytest.approx((1440, 816))     # shape kept, shrunk to fit the width
+    assert full.y == pytest.approx(136) and full.x == 0       # centred vertically
+    edge = g.migrate_crop(g.Rect(1300, 0, 612, 1088), 1920, 1088, 1440, 1088, adapt=True)
+    assert edge.x + edge.w <= 1440 and edge.w == pytest.approx(612)   # moved inside the picture
+
+
+def test_zoomed_shorts_template_on_narrower_live_picture():
+    """The real 5.ylove.cc Shorts template: the whole 1920x1088 picture in a video box wider than
+    the 1080x1920 canvas, so only a centre square shows.  On 1440x1088 it shows the same square."""
+    spec = TemplateSpec(**default_template()).model_dump()
+    spec["canvas"] = {**spec["canvas"], "width": 1080, "height": 1920}
+    box_w = 1080 * 1920 / 1090
+    spec["video"] = {**spec["video"], "x": (1080 - box_w) / 2, "y": 324, "width": box_w, "height": 1078,
+                     "source_width": 1920, "source_height": 1088,
+                     "crop_source_px": {"x": 0, "y": 0, "w": 1920, "h": 1088}}
+    spec["stickers"] = []
+    wide = g.resolve_layout(spec, 1920, 1088)
+    with pytest.raises(g.LayoutError):
+        g.resolve_layout(spec, 1440, 1088)                       # library videos: still refused
+    narrow = g.resolve_layout(spec, 1440, 1088, adapt=True)
+    assert (narrow.crop.w, narrow.crop.h) == (wide.crop.w, wide.crop.h) and narrow.video == wide.video
+    assert abs((narrow.crop.x + narrow.crop.w / 2) - 720) <= 2   # centred like before
+
+
 def test_default_template_valid():
     spec = TemplateSpec(**default_template())
     lay = g.resolve_layout(spec.model_dump(), 1080, 1920)

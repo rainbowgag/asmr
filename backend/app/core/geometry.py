@@ -62,11 +62,15 @@ def rnd(v: float) -> int:
 
 
 def migrate_crop(crop: Rect, tpl_src_w: int, tpl_src_h: int, src_w: int, src_h: int,
-                 tolerance: float = 0.01) -> Rect:
+                 tolerance: float = 0.01, adapt: bool = False) -> Rect:
     """Map a crop drawn on a ``tpl_src_w x tpl_src_h`` source onto a new size.
 
     Same aspect ratio (within ``tolerance``): scale proportionally.
-    Different aspect ratio: raise LayoutError (the user must re-check the crop).
+    Different aspect ratio: raise LayoutError (the user must re-check the crop), or with
+    ``adapt`` (live recordings, whose picture the broadcaster may change at any time) keep
+    the crop's shape -- so the output is never stretched -- at the same size relative to the
+    picture height where it fits (smaller where it does not), centred on the same relative
+    point and moved inside the picture.
     """
     if tpl_src_w <= 0 or tpl_src_h <= 0 or src_w <= 0 or src_h <= 0:
         raise LayoutError("invalid source size")
@@ -74,6 +78,17 @@ def migrate_crop(crop: Rect, tpl_src_w: int, tpl_src_h: int, src_w: int, src_h: 
         return crop
     a1 = tpl_src_w / tpl_src_h
     a2 = src_w / src_h
+    if abs(a1 - a2) / a1 > tolerance and adapt:
+        if crop.w <= 0 or crop.h <= 0:
+            raise LayoutError("crop rectangle is empty")
+        sy = src_h / tpl_src_h
+        s = min(sy, src_w / crop.w, src_h / crop.h)
+        w, h = crop.w * s, crop.h * s
+        cx = (crop.x + crop.w / 2) * src_w / tpl_src_w
+        cy = (crop.y + crop.h / 2) * sy
+        x = max(0.0, min(cx - w / 2, src_w - w))
+        y = max(0.0, min(cy - h / 2, src_h - h))
+        return Rect(x, y, w, h)
     if abs(a1 - a2) / a1 > tolerance:
         raise LayoutError(
             f"模板是按 {tpl_src_w}×{tpl_src_h} 的画面做的，这个素材是 {src_w}×{src_h}，画面比例不同，需要按新画面重新调整模板"
@@ -195,16 +210,15 @@ class Layout:
         }
 
 
-def resolve_layout(tpl: dict, src_w: int, src_h: int) -> Layout:
-    """Turn a validated template dict into integer FFmpeg instructions."""
+def resolve_layout(tpl: dict, src_w: int, src_h: int, *, adapt: bool = False) -> Layout:
+    """Turn a validated template dict into integer FFmpeg instructions.
+    ``adapt``: fit the crop to a picture of another aspect ratio instead of refusing."""
     cw = int(tpl["canvas"]["width"])
     ch = int(tpl["canvas"]["height"])
     bg = tpl.get("background") or {}
     v = tpl["video"]
     c = v["crop_source_px"]
-    crop = migrate_crop(Rect(c["x"], c["y"], c["w"], c["h"]),
-                        int(v.get("source_width") or src_w), int(v.get("source_height") or src_h),
-                        src_w, src_h)
+    crop = Rect(c["x"], c["y"], c["w"], c["h"])          # on the picture the template was made on
     # The video box may be enlarged past the canvas (zoom in) or moved partly
     # off it: only the visible part is rendered, and the crop shrinks to match.
     box = Rect(float(v["x"]), float(v["y"]), float(v["width"]), float(v["height"]))
@@ -214,6 +228,10 @@ def resolve_layout(tpl: dict, src_w: int, src_h: int) -> Layout:
     if (vis.x, vis.y, vis.w, vis.h) != (box.x, box.y, box.w, box.h):
         kx, ky = crop.w / box.w, crop.h / box.h
         crop = Rect(crop.x + (vis.x - box.x) * kx, crop.y + (vis.y - box.y) * ky, vis.w * kx, vis.h * ky)
+    # then onto this picture (same result as before for the same aspect ratio; with ``adapt``
+    # only the part actually shown has to fit a picture of another shape)
+    crop = migrate_crop(crop, int(v.get("source_width") or src_w), int(v.get("source_height") or src_h),
+                        src_w, src_h, adapt=adapt)
     crop_i = clamp_crop(crop, src_w, src_h)
 
     vx, vy = rnd(vis.x), rnd(vis.y)

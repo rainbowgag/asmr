@@ -418,12 +418,18 @@ def _load_render_inputs(db, job: Job):
     # One layout per source size: a live stream can switch resolution between recordings
     # (e.g. 1088x1920 -> 544x960), and a crop made for the larger picture would not fit the
     # smaller one.  The template's crop is scaled to each size, so the output looks the same.
+    # Live recordings may also change aspect ratio (1920x1088 -> 1440x1088 on 5.ylove.cc): their
+    # crop is fitted to the new picture.  Library videos keep the strict check -- there the user
+    # chose the template for that video and is told when it does not match.
+    from .uploads import UPLOAD_PLATFORM
+    src = db.get(LiveSource, job.source_id)
+    live = job.kind != "upload" and src is not None and src.platform != UPLOAD_PLATFORM
     layouts = {}
     for p in parts:
         key = (p.src_w, p.src_h)
         if key not in layouts:
             try:
-                layouts[key] = resolve_layout(spec, *key)
+                layouts[key] = resolve_layout(spec, *key, adapt=live)
             except LayoutError as e:
                 raise S.Blocked("layout", f"模板与素材尺寸不匹配（{key[0]}×{key[1]}）：{e}", "job_failed")
     layout = layouts[(parts[0].src_w, parts[0].src_h)]

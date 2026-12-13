@@ -256,6 +256,12 @@ video_deleted 时，任务页隐藏“立即重试”，只保留“重新上传
 - 封面截帧时，`collect_frames` 的 `crop` 参数可以传函数，按 part 取对应的裁剪。
 - 测试：`test_media.py::test_render_part_after_resolution_switch`。
 
+**直播画面比例变化（v2.14.3）**：5.ylove.cc 的 Shorts 任务 #27–29，模板按 1920×1088 制作，主播推流改成 1440×1088，`migrate_crop` 因比例不同抛 LayoutError，任务 BLOCKED（layout）。
+- `migrate_crop(..., adapt=True)`：保持裁剪框的宽高比；缩放系数取 `min(src_h/tpl_h, src_w/crop.w, src_h/crop.h)`；中心点按比例映射后夹回画面内。
+- `resolve_layout` 改为先按视频框在画布内的可见部分裁剪（模板坐标），再迁移到新尺寸。比例相同时与以前完全一致（线性运算可交换）；比例不同时只需要让真正显示的部分放进新画面，放大型 Shorts 模板（整幅 1920×1088、视频框宽于画布）在 1440×1088 上得到与原来相同的 1090×1088 方块。
+- 只有直播录像用 `adapt`（`_load_render_inputs` 中 `job.kind != "upload"`，且直播源不是本地素材库）。素材库视频、模板编辑器和发布前检查仍然严格，前端 `geometry.js` 未改。
+- 测试：`test_core.py::test_migrate_crop_aspect_change_adapts_for_live`、`test_core.py::test_zoomed_shorts_template_on_narrower_live_picture`。
+
 **讲话检测卡死（v2.14.2）**：3.flysub.org 的 worker-media 线程在 `vad.analyze_file` 里卡了 3 天 17 小时（ffmpeg 解码 `src_3/sess_61/.../seg_00026.ts`），其后 87 个录像一直是 `closed`，所有任务停在 WAITING_MATERIAL。心跳在别的地方更新，所以服务看起来正常。
 - 原因：ffmpeg 的 stderr 用的是 PIPE，只在结束后才读。损坏文件让 ffmpeg 持续输出解码错误，管道缓冲区（约 64 KB）写满后 ffmpeg 阻塞，Python 这边阻塞在读 stdout，形成死锁。
 - 现在：stderr 写到 `tempfile.TemporaryFile()`，最多读回 256 KB；另开一个看门狗线程，`STALL_S`（600 秒）内 stdout 没有新数据就 `killpg` 杀掉整个进程组（ffmpeg 用 `start_new_session=True` 启动），抛出 “decode stalled”。按原有逻辑重试 3 次后，该文件标为 `vad_status=failed` 隔离。
