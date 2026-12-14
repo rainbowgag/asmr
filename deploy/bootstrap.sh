@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # ASMR 自动生产与发布面板 —— 一键安装（交互式）
 #   bash <(curl -fsSL https://1.ylove.cc/asmr/install.sh)
+#   bash <(curl -fsSL https://github.com/rainbowgag/asmr/releases/latest/download/install.sh)   # 备用（GitHub）
 # 询问绑定的域名、面板用户名、联系邮箱和密码，然后自动下载、校验并安装到 /opt/asmr-autopub。
 # 重复运行是安全的：保留已有的 .env、密钥和数据，可用于修复安装、换域名或重置管理员密码。
 set -Eeuo pipefail
 
-MIRRORS=(${ASMR_MIRRORS:-https://1.ylove.cc/asmr})
+MIRRORS=(${ASMR_MIRRORS:-https://1.ylove.cc/asmr https://github.com/rainbowgag/asmr/releases/latest/download})
 DIR=${ASMR_DIR:-/opt/asmr-autopub}
 
 c_ok()   { printf '\033[32m✓\033[0m %s\n' "$*"; }

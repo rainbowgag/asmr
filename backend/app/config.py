@@ -29,7 +29,9 @@ def _bool(name: str, default: bool) -> bool:
     return v.strip().lower() in ("1", "true", "yes", "on")
 
 
-DEFAULT_MIRRORS = ("https://1.ylove.cc/asmr",)
+# tried in order: our own mirror first, then the GitHub releases of rainbowgag/asmr
+# ("latest/download/<asset>" redirects to the newest release's file)
+DEFAULT_MIRRORS = ("https://1.ylove.cc/asmr", "https://github.com/rainbowgag/asmr/releases/latest/download")
 
 
 @dataclass(frozen=True)

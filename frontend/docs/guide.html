@@ -31,7 +31,9 @@
 </ul>
 <h3>安装命令（用 root 执行）</h3>
 <pre>bash &lt;(curl -fsSL https://1.ylove.cc/asmr/install.sh)</pre>
-<p class="note">2.13.3 起安装和一键更新都使用这个更新源；之前装好的面板升级到 2.13.3 后会自动改用它。</p>
+<p>1.ylove.cc 访问不了时，可以改用 GitHub 上的同一个安装程序：</p>
+<pre>bash &lt;(curl -fsSL https://github.com/rainbowgag/asmr/releases/latest/download/install.sh)</pre>
+<p class="note">安装程序会先从 1.ylove.cc 下载，失败时自动改用 GitHub，安装包都会校验 SHA-256。</p>
 <p>安装程序是交互式的，会依次询问：</p>
 <ol>
   <li><b>绑定的域名</b>：例如 <code>asmr.example.com</code>。程序会检查域名是否已解析到本机。</li>
@@ -113,7 +115,7 @@
 <p>面板 → <span class="ui">系统设置</span> → <span class="ui">版本更新</span>：显示当前版本和最新版本，有新版本时点 <span class="ui">一键更新</span>。</p>
 <ul>
   <li>服务器上的更新程序每分钟检查一次更新请求，所以点击后最多 1 分钟开始。</li>
-  <li>更新过程：从更新源 <code>https://1.ylove.cc/asmr</code> 下载新版本 → 校验 SHA-256 → 备份数据库 → 构建新镜像 → 迁移数据库 → 重启服务。面板会中断 1–3 分钟，页面上可以看到更新日志。</li>
+  <li>更新过程：从更新源 <code>https://1.ylove.cc/asmr</code> 下载新版本（失败时自动改用 GitHub：<code>https://github.com/rainbowgag/asmr/releases</code>，2.14.4 起） → 校验 SHA-256 → 备份数据库 → 构建新镜像 → 迁移数据库 → 重启服务。面板会中断 1–3 分钟，页面上可以看到更新日志。</li>
   <li>正在录制的直播会在当前分段结束后继续录制；正在合成或上传的任务会在重启后从断点继续。</li>
   <li>如果更新后有问题，在服务器执行 <code>cd /opt/asmr-autopub &amp;&amp; bash deploy/rollback.sh</code> 回到上一个版本。</li>
 </ul>
@@ -159,7 +161,9 @@ echo '新密码' | docker compose exec -T web python -m app.run set-admin 用户
 <h3>一键更新按钮是灰色的</h3>
 <p>“更新程序”显示“未检测到”时，在服务器执行一次 <code>bash deploy/upgrade.sh</code>（会安装更新程序）。已是最新版本时按钮也是灰色。</p>
 <h3>安装命令下载失败</h3>
-<p>先确认服务器能访问 <code>https://1.ylove.cc/asmr/latest.json</code>（例如 <code>curl -I https://1.ylove.cc/asmr/latest.json</code>）。2.13.3 起只有这一个更新源，旧的备用源已停用。</p>
+<p>先确认服务器能访问 <code>https://1.ylove.cc/asmr/latest.json</code>（例如 <code>curl -I https://1.ylove.cc/asmr/latest.json</code>）。访问不了时改用 GitHub 的安装命令（见 <a href="#install">1. 一键安装</a>），或检查能否访问 <code>curl -IL https://github.com/rainbowgag/asmr/releases/latest/download/latest.json</code>。</p>
+<h3>有哪些更新源</h3>
+<p>2.14.4 起有两个：<code>https://1.ylove.cc/asmr</code>（优先）和 GitHub <code>https://github.com/rainbowgag/asmr/releases</code>（备用），两边内容相同。“系统设置 → 版本更新”会显示当前用的是哪一个。2.14.3 及更早的面板只用 1.ylove.cc，升级到 2.14.4 后自动加上 GitHub。</p>
 </main>
 </body>
 </html>

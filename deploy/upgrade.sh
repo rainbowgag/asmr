@@ -8,6 +8,11 @@ cd "$(dirname "$0")/.."
 if grep -qE '^UPDATE_MIRRORS=.*((m|sui)\.yaml\.uk|auti\.win)' .env; then
   sed -i -E '/^UPDATE_MIRRORS=/d' .env && echo "更新源已改为 https://1.ylove.cc/asmr"
 fi
+# v2.14.4: GitHub releases are the second source; a list pinned to the old single default
+# would hide it, so drop it and use the built-in list (1.ylove.cc first, then GitHub)
+if grep -qxE 'UPDATE_MIRRORS="?https://1\.ylove\.cc/asmr/?"?' .env; then
+  sed -i -E '/^UPDATE_MIRRORS=/d' .env && echo "更新源：https://1.ylove.cc/asmr，备用 GitHub"
+fi
 set -a; . ./.env; set +a
 bash deploy/install-updater.sh
 bash deploy/backup.sh

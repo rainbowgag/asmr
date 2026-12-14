@@ -17,7 +17,7 @@ v2.2 已部署在香港 VPS 并在线运行（长视频与 Shorts 都已实际�
 - Git 仓库：本目录（`git init` 于 2026-10-29），分支 `main`。
 - 基线提交 `244d18b`："ASMR autopub v2.2 + seam-hole mapping fix + handoff docs"。后续提交见 `git log`。
 - 线上香港 VPS 跑的是 v2.2（= 基线提交去掉 §7.1 的 `plan_parts` 修复）；美国 VPS 的面板 = `relay/panel/`。
-- **仓库只存在于 Claude 云端工作区和交接包 `asmr-autopub-handoff.tar.gz` 里（含 `.git`），没有推送到 GitHub 等远端。** 新会话需要先拿到这个包并解压。
+- **GitHub（公开）：https://github.com/rainbowgag/asmr**（2026-12-14 起，本地远程名 `github`；旧远程 `origin` = `rainbowgag/asmr-autopub`，只到 v2.12.0，不再使用）。本地仓库在用户电脑 `C:\Users\yuanmo\Desktop\claude\douyinfabu\asmr-autopub`；用户电脑没有系统 git，用的是 PortableGit `C:\Users\yuanmo\Tools\PortableGit\cmd\git.exe`（GitHub 登录由 Git Credential Manager 完成）。
 
 ## 1. 项目目标
 
@@ -359,14 +359,17 @@ video_deleted 时，任务页隐藏“立即重试”，只保留“重新上传
 
 **状态**：v2.3.0 已提交（本地仓库 `D:\claude\douyinfabusmr-autopub`，分支 `main`）并发布到两个安装源；**香港 VPS 仍是 v2.2**（+ 黑屏修复 2b3118e），升级见下。
 
-### 12.1 更新源（v2.13.2 起只有一个）
+### 12.1 更新源（v2.14.4 起两个，按顺序尝试）
 | 地址 | 服务器 | 目录 | 说明 |
 | --- | --- | --- | --- |
-| `https://1.ylove.cc/asmr/` | 64.83.19.162（Ubuntu 24.04，nginx） | `/var/www/asmr-mirror` | `mirror/setup-mirror.sh` 配置：独立 nginx 站点 `/etc/nginx/sites-available/asmr-mirror`（只响应 1.ylove.cc）；证书 `/etc/letsencrypt/live/1.ylove.cc`（certbot webroot，certbot.timer 自动续期，续期后重载 nginx） |
+| `https://1.ylove.cc/asmr/`（主） | 64.83.19.162（Ubuntu 24.04，nginx，SSH 端口 2222） | `/var/www/asmr-mirror` | `mirror/setup-mirror.sh` 配置：独立 nginx 站点 `/etc/nginx/sites-available/asmr-mirror`（只响应 1.ylove.cc）；证书 `/etc/letsencrypt/live/1.ylove.cc`（certbot webroot，certbot.timer 自动续期，续期后重载 nginx） |
+| `https://github.com/rainbowgag/asmr/releases/latest/download`（备用） | GitHub Releases | 每个版本一个 Release（tag `v<版本>`），附件与 1.ylove.cc 相同 | `releases/latest/download/<文件>` 跳转到最新 Release 的同名附件，所以 `<源>/latest.json`、`<源>/<安装包>` 的格式不变。`tools/publish_github.sh` 发布 |
+
+- 默认列表写在三处，改动时要一起改：`backend/app/config.py` 的 `DEFAULT_MIRRORS`、`deploy/updater.sh`、`deploy/bootstrap.sh`。`.env` 的 `UPDATE_MIRRORS`（逗号分隔）可覆盖；`deploy/upgrade.sh` 会删掉只写了 `https://1.ylove.cc/asmr` 的旧覆盖值，让面板用上 GitHub。
 
 - 同一台机器上的 auti.win 站点（ops-manual-site）不是本系统的。v2.13.2 曾短暂用 `https://auti.win/asmr/` 作更新源，但 auti.win 还有一条指向 154.9.240.96 的 A 记录，约一半请求 404，所以 v2.13.3 改用 1.ylove.cc。auti.win 站点里的 `location ^~ /asmr/`（指向同一目录）**保留**，让已升到 2.13.2 的面板仍能更新到 2.13.3（运气不好时重试一次即可）。
 
-- 一键安装、一键更新（`deploy/updater.sh`、`backend/app/config.py` 的 `DEFAULT_MIRRORS`）都只用这个源。`deploy/upgrade.sh` 会删掉 `.env` 里仍指向旧源的 `UPDATE_MIRRORS`。
+- 一键安装、一键更新（`deploy/updater.sh`、`backend/app/config.py` 的 `DEFAULT_MIRRORS`）先用 1.ylove.cc，失败再用 GitHub。`deploy/upgrade.sh` 会删掉 `.env` 里仍指向旧源的 `UPDATE_MIRRORS`。
 - **旧源已停用**：`https://m.yaml.uk:18443/asmr/`（美国 VPS `/root/asmr-mirror`）和 `https://sui.yaml.uk:18443/asmr/`（sui VPS，每 10 分钟从主源同步）。最后发布到旧源的版本是 v2.13.3，作为过渡：已安装的面板从旧源升级到 2.13.3 后改用 1.ylove.cc。旧源停在 2.13.3，以后不再往旧源发布。`mirror/setup-us.sh`、`setup-backup.sh`、`sync-from-primary.sh` 仅作历史参考。
 
 一键安装命令（交互：域名、面板用户名、密码）：
@@ -379,12 +382,13 @@ bash <(curl -fsSL https://1.ylove.cc/asmr/install.sh)
 2. `bash tools/make_release.sh ../release` → 生成 `D:\claude\douyinfabu
 elease\`（本地留存一份）。
 3. 把 release 目录内容上传到 64.83.19.162 的暂存目录，`sha256sum -c` 校验后装进 `/var/www/asmr-mirror`（先放包，最后替换 `latest.json` 和 `MANIFEST.sha256`）。
+3b. `git push github main`，再 `bash tools/publish_github.sh ../release`（打 tag `v<版本>`、推 tag、用 `gh` 建 Release 并上传附件）。gh 在用户电脑上：`C:\Users\yuanmo\Tools\gh\bin\gh.exe`。
 4. 同步更新说明文档：`frontend/docs/guide.html`（使用说明，随版本发布到面板和更新源）、`youtube-oauth.html`，以及本文件、README 中受影响的段落。
 5. 各面板“系统设置 → 版本更新”即可看到新版本。
 
 ### 12.3 一键更新机制
 - 面板 `POST /api/v1/system/update` 写 `run/update-request.json`（项目目录 `run/` 挂载到容器 `/run/asmr`，属主 10001）。
-- 宿主机 root cron `/etc/cron.d/asmr-updater` 每分钟运行 `deploy/updater.sh`：从 `UPDATE_MIRRORS`（.env，默认 `https://1.ylove.cc/asmr`）下载 → SHA-256 校验 → 覆盖代码（保留 .env、secrets、backups、run）→ `deploy/upgrade.sh`。状态与日志：`run/update-status.json`、`run/update.log`。
+- 宿主机 root cron `/etc/cron.d/asmr-updater` 每分钟运行 `deploy/updater.sh`：从 `UPDATE_MIRRORS`（.env，默认 `https://1.ylove.cc/asmr`，再 GitHub）下载 → SHA-256 校验 → 覆盖代码（保留 .env、secrets、backups、run）→ `deploy/upgrade.sh`。状态与日志：`run/update-status.json`、`run/update.log`。
 - `deploy/install-updater.sh` 由 install.sh / upgrade.sh 调用（创建 run/、安装 cron）。
 
 ### 12.4 其他

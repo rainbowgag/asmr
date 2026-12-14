@@ -1,5 +1,12 @@
 # 更新记录
 
+## v2.14.4
+
+- 新增第二个更新源：GitHub（https://github.com/rainbowgag/asmr/releases）。一键更新和一键安装先用 1.ylove.cc，访问不了或校验不通过时自动改用 GitHub，两边的安装包完全相同，都会校验 SHA-256。
+- 一键安装也可以用 GitHub 地址：`bash <(curl -fsSL https://github.com/rainbowgag/asmr/releases/latest/download/install.sh)`。
+- 源码已放到 GitHub 仓库 https://github.com/rainbowgag/asmr。
+- 使用说明同步更新。
+
 ## v2.14.3
 
 - 修复：主播中途换了推流画面的比例（例如 1920×1088 → 1440×1088）后，直播录像的任务会失败，报“模板与素材尺寸不匹配 … 画面比例不同，需要按新画面重新调整模板”。
