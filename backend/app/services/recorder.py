@@ -33,6 +33,10 @@ from .base import STOP, heartbeat, install_signals, setup_logging
 
 log = logging.getLogger("recorder")
 US = 1_000_000
+# When a broadcast ends, Douyin keeps reporting the room as live (with a dead stream URL that
+# answers 404) for several minutes.  Failures within this time after a long run ended are the
+# end of the broadcast, not a broken recorder: retry with backoff but raise no alert.
+END_GRACE_S = 900
 
 
 @dataclass
@@ -87,6 +91,8 @@ class Recorder:
         self.active: dict[int, Active] = {}
         self.fail_times: dict[int, list[float]] = {}
         self.retry_at: dict[int, float] = {}
+        self.ended_at: dict[int, float] = {}   # when a run of at least 2 minutes last ended by itself
+        self.alerted: set[int] = set()          # sources with a "recording failing" alert raised here
 
     # ---------------------------------------------------------- helpers ---
     def _register(self, a: Active, closed) -> None:
@@ -127,6 +133,10 @@ class Recorder:
         self.fail_times[src_id] = lst
         delay = min(300, 10 * 2 ** min(5, len(lst) - 1))
         self.retry_at[src_id] = now + delay
+        if now - self.ended_at.get(src_id, 0.0) < END_GRACE_S:
+            log.info("source %s: start failed right after the broadcast's recording ended, retry in %ss "
+                     "(no alert): %s", src_id, int(delay), reason[:200])
+            return
         with session_scope() as db:
             cfg = settings_store.get(db, "notify")
             thr_n, thr_min = int(cfg.get("record_fail_threshold", 3)), float(cfg.get("record_fail_minutes", 10))
@@ -134,6 +144,20 @@ class Recorder:
             if len(lst) >= thr_n or (recent and now - recent[0] >= thr_min * 60):
                 alerts.raise_alert(db, "record_failing", "source", src_id, reason, object_name=name,
                                    detail={"action": f"自动退避重连（下次 {int(delay)} 秒后）"})
+                self.alerted.add(src_id)
+
+    def _resolve_offline_alerts(self, sources: dict) -> None:
+        """The scheduler saw the room go offline (or the source was disabled) after start
+        failures: those were the end of the broadcast, the alert is over."""
+        for sid in list(self.alerted):
+            state, enabled, _ = sources.get(sid, ("OFFLINE", False, ""))
+            if sid not in self.active and (state == "OFFLINE" or not enabled):
+                with session_scope() as db:
+                    alerts.resolve_alert(db, "record_failing", "source", sid,
+                                         note="直播已结束，之前的录制失败是下播时拉流地址失效导致的。")
+                self.alerted.discard(sid)
+                self.fail_times.pop(sid, None)
+                log.info("source %s: offline now, record_failing alert resolved", sid)
 
     # ------------------------------------------------------------- start ---
     def start(self, src: LiveSource) -> None:
@@ -162,6 +186,13 @@ class Recorder:
                 s2 = db.get(LiveSource, src.id)
                 if s2.state in ("LIVE", "RECORDING"):
                     s2.state = "OFFLINE"
+                # the room is reachable and simply offline: earlier start failures were the end
+                # of the broadcast (dead stream URL), so a pending "recording failing" alert is over
+                if alerts.resolve_alert(db, "record_failing", "source", src.id,
+                                        note="直播已结束，之前的录制失败是下播时拉流地址失效导致的。"):
+                    log.info("source %s: offline now, record_failing alert resolved", src.id)
+            self.fail_times.pop(src.id, None)
+            self.alerted.discard(src.id)
             return
         with session_scope() as db:
             capped = db.scalar(select(RecordingSession.id).where(
@@ -213,6 +244,8 @@ class Recorder:
         min_free = float(disk.get("min_free_gb", 10))
         free = disk_free_gb()
 
+        self._resolve_offline_alerts(sources)
+
         # 1) harvest closed segments, handle exits and stop requests
         for sid, a in list(self.active.items()):
             self._register(a, a.proc.list_closed_segments())
@@ -236,6 +269,8 @@ class Recorder:
                 del self.active[sid]
                 ran_s = time.time() - a.proc.started_at
                 if not want_stop:
+                    if ran_s >= 120:
+                        self.ended_at[sid] = time.time()
                     tail = redact(a.proc.stderr_tail(600))
                     if ran_s < 30 or rc not in (0, 255):
                         self._record_failure(sid, name, f"录制进程退出 (code {rc})：{tail[-200:]}")
@@ -273,7 +308,8 @@ class Recorder:
                 if ran_s > 120:
                     with session_scope() as db:
                         alerts.resolve_alert(db, "record_failing", "source", sid)
-                        self.fail_times.pop(sid, None)
+                    self.fail_times.pop(sid, None)
+                    self.alerted.discard(sid)
 
         # 2) start recordings for live sources
         if free < min_free:

@@ -262,6 +262,11 @@ video_deleted 时，任务页隐藏“立即重试”，只保留“重新上传
 - 只有直播录像用 `adapt`（`_load_render_inputs` 中 `job.kind != "upload"`，且直播源不是本地素材库）。素材库视频、模板编辑器和发布前检查仍然严格，前端 `geometry.js` 未改。
 - 测试：`test_core.py::test_migrate_crop_aspect_change_adapts_for_live`、`test_core.py::test_zoomed_shorts_template_on_narrower_live_picture`。
 
+**下播时误报“录制持续失败”（v2.14.5）**：6.ylove.cc 2026-12-21 02:04（北京时间）一场 4 小时的直播结束后，抖音约 7 分钟内仍返回在播和一个已失效的拉流地址（ffmpeg：Server returned 404 Not Found），连续启动失败触发 `record_failing`；之后直播源变成 OFFLINE，不再启动录制，而告警只在“一次录制跑满 120 秒”时才解除，所以一直挂着、每 6 小时提醒。
+- `Recorder.ended_at`：一次 ≥120 秒的录制自己结束（不是我们要求停止）时记下时间；`END_GRACE_S`（900 秒）内的启动失败只退避重试，不告警。
+- `Recorder.alerted` + `_resolve_offline_alerts`：本进程发过告警的直播源，变成 OFFLINE 或停用后自动 `resolve_alert`（会发“已恢复”邮件）；`start()` 发现直播间未开播时也会解除。
+- 测试：`test_recorder.py::test_broadcast_end_404s_raise_no_lasting_alert`（不需要数据库）。
+
 **讲话检测卡死（v2.14.2）**：3.flysub.org 的 worker-media 线程在 `vad.analyze_file` 里卡了 3 天 17 小时（ffmpeg 解码 `src_3/sess_61/.../seg_00026.ts`），其后 87 个录像一直是 `closed`，所有任务停在 WAITING_MATERIAL。心跳在别的地方更新，所以服务看起来正常。
 - 原因：ffmpeg 的 stderr 用的是 PIPE，只在结束后才读。损坏文件让 ffmpeg 持续输出解码错误，管道缓冲区（约 64 KB）写满后 ffmpeg 阻塞，Python 这边阻塞在读 stdout，形成死锁。
 - 现在：stderr 写到 `tempfile.TemporaryFile()`，最多读回 256 KB；另开一个看门狗线程，`STALL_S`（600 秒）内 stdout 没有新数据就 `killpg` 杀掉整个进程组（ffmpeg 用 `start_new_session=True` 启动），抛出 “decode stalled”。按原有逻辑重试 3 次后，该文件标为 `vad_status=failed` 隔离。
