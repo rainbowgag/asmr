@@ -128,6 +128,15 @@ def create_jobs() -> int:
                                                      Job.stage.not_in(list(S.TERMINAL_STAGES)),
                                                      (Job.hold.is_(None)) | (Job.hold.not_in(list(S.FINAL_HOLDS))))
                                    ).all()
+            # The source was moved to another channel: a job still waiting for material follows it
+            # (nothing is made yet).  Jobs already made for the old channel stay there and must not
+            # use up the new channel's max_pending_jobs, or no long video would ever be made again.
+            for j in open_jobs:
+                if j.stage == S.WAITING_MATERIAL and j.channel_id != src.channel_id:
+                    log.info("source %s: waiting job #%s moved from channel %s to %s",
+                             src.id, j.id, j.channel_id, src.channel_id)
+                    j.channel_id = src.channel_id
+            open_jobs = [j for j in open_jobs if j.channel_id == src.channel_id]
             if any(j.stage == S.WAITING_MATERIAL for j in open_jobs) or len(open_jobs) >= max_pending:
                 continue
             snap = {k: all_settings[k] for k in ("pipeline", "encode", "qc", "vad", "title")}

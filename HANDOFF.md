@@ -262,6 +262,12 @@ video_deleted 时，任务页隐藏“立即重试”，只保留“重新上传
 - 只有直播录像用 `adapt`（`_load_render_inputs` 中 `job.kind != "upload"`，且直播源不是本地素材库）。素材库视频、模板编辑器和发布前检查仍然严格，前端 `geometry.js` 未改。
 - 测试：`test_core.py::test_migrate_crop_aspect_change_adapts_for_live`、`test_core.py::test_zoomed_shorts_template_on_narrower_live_picture`。
 
+**换频道后不再制作长视频、磁盘占满（v2.14.6）**：2.yaml.uk 2026-12-17 起没有新的长视频任务，12-26 磁盘只剩 9.8 GB。
+- 长视频：`scheduler.create_jobs` 按直播源统计未完成任务，旧频道（停用/未授权）上的 #90、#102 和 #133、#138 各占满 `max_pending_jobs=2`。现在只统计 `channel_id == src.channel_id` 的任务；WAITING_MATERIAL 的长视频任务改到直播源当前的频道（1.ylove.cc #44 就是停在旧频道还用掉了新素材）。已做好的任务不自动换频道，避免内容发错地方。
+- 磁盘：`upgrade.sh` 每次都留下一个无标签镜像，2.yaml.uk 积累了 37 个。现在升级成功后按 Entrypoint + WorkingDir 识别并删除本面板的无标签镜像，保留 current / previous。
+- 清理：`cleanup.run` 用 `final.mp4` 的修改时间判断 `intermediate_hours`，不再用 `job.updated_at`（等待上传的任务每 10 分钟更新一次，永远不会过期）。
+- 测试：`test_scheduler_channels.py`。
+
 **下播时误报“录制持续失败”（v2.14.5）**：6.ylove.cc 2026-12-21 02:04（北京时间）一场 4 小时的直播结束后，抖音约 7 分钟内仍返回在播和一个已失效的拉流地址（ffmpeg：Server returned 404 Not Found），连续启动失败触发 `record_failing`；之后直播源变成 OFFLINE，不再启动录制，而告警只在“一次录制跑满 120 秒”时才解除，所以一直挂着、每 6 小时提醒。
 - `Recorder.ended_at`：一次 ≥120 秒的录制自己结束（不是我们要求停止）时记下时间；`END_GRACE_S`（900 秒）内的启动失败只退避重试，不告警。
 - `Recorder.alerted` + `_resolve_offline_alerts`：本进程发过告警的直播源，变成 OFFLINE 或停用后自动 `resolve_alert`（会发“已恢复”邮件）；`start()` 发现直播间未开播时也会解除。

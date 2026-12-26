@@ -36,4 +36,15 @@ docker image rm lscr.io/linuxserver/chromium:latest >/dev/null 2>&1 && echo "已
 # the Caddyfile is a bind-mounted single file: after the new version replaced it,
 # only a container restart picks up the new file (reload would read the old inode)
 docker compose restart caddy
+# every upgrade leaves the image before "previous" untagged (up to 2 GB each); remove those.  Only
+# this panel's own images: other programs on the server may have untagged images too.  Without
+# --force docker refuses to remove an image that a container still uses.
+removed=0
+for img in $(docker images -q --no-trunc -f dangling=true | sort -u); do
+  sig=$(docker image inspect -f '{{json .Config.Entrypoint}}|{{.Config.WorkingDir}}' "$img" 2>/dev/null || true)
+  if [[ "$sig" == '["/usr/bin/tini","--","python","-m","app.run"]|/app/backend' ]]; then
+    docker image rm "$img" >/dev/null 2>&1 && removed=$((removed+1)) || true
+  fi
+done
+(( removed == 0 )) || echo "已清理 $removed 个旧版本镜像"
 echo "升级完成。若有问题：sudo bash deploy/rollback.sh"

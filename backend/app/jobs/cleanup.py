@@ -54,8 +54,13 @@ def run(dry_run: bool = False) -> dict:
             wd = Path(job.work_dir)
             past_qc = job.stage in (S.GENERATING, S.UPLOADING, S.PROCESSING, S.SCHEDULED, S.PUBLISHED,
                                     S.READY_PRIVATE)
-            if past_qc and job.hold not in KEEP_HOLDS and now - job.updated_at > timedelta(
-                    hours=float(ret["intermediate_hours"])):
+            # age of the finished video, not of the job row: a job that waits (channel disabled, daily
+            # limit) is touched every few minutes and would keep its intermediates forever
+            try:
+                made_age = time.time() - (wd / "final.mp4").stat().st_mtime
+            except OSError:
+                made_age = (now - job.updated_at).total_seconds()
+            if past_qc and job.hold not in KEEP_HOLDS and made_age > float(ret["intermediate_hours"]) * 3600:
                 for sub in ("parts", "frames"):
                     if (wd / sub).exists() and not dry_run:
                         freed += _rm(wd / sub)
