@@ -43,7 +43,7 @@ function ChannelCard({ c, onChange }) {
     <${Field} label="默认标签"><${TagInput} value=${v.default_tags} onChange=${(x) => set('default_tags', x)} /><//>
     <${Field} label="描述模板（留空使用系统默认）" hint="可用 {title} {duration_minutes} {hashtags} {tags}"><textarea value=${v.description_template} onInput=${(e) => set('description_template', e.target.value)} /><//>
     <div class="row"><${Switch} checked=${v.enabled} onChange=${(x) => set('enabled', x)} label="启用该频道" /><span class="spacer" style="flex:1"></span>
-      <${Btn} kind="danger" onClick=${async () => { if (confirm('解除绑定会删除该频道的授权令牌。确定？')) { await del(`/channels/${c.id}`); onChange(null); } }}>解除绑定<//>
+      <${Btn} kind="danger" onClick=${async () => { if (confirm('解除绑定会删除该频道的授权令牌，频道不再显示在这里（已发布的视频和任务记录保留）。以后重新授权同一个频道即可恢复。确定？')) { await del(`/channels/${c.id}`); onChange(null); } }}>解除绑定<//>
       <${Btn} kind="primary" onClick=${save}>保存<//></div>
   </div>`;
 }

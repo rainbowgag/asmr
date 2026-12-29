@@ -34,7 +34,9 @@ def _origin(url: str) -> str:
 def list_channels(db: Session = Depends(get_db), u: User = Depends(current_user)):
     s = get_settings()
     yt = settings_store.get(db, "youtube")
-    return {"items": [ser.channel(c) for c in db.scalars(select(Channel).order_by(Channel.id))],
+    # an unbound channel with jobs stays in the database for their history, without tokens: not listed
+    return {"items": [ser.channel(c) for c in db.scalars(
+                select(Channel).where(Channel.tokens_enc.is_not(None)).order_by(Channel.id))],
             "oauth": {"client_id_set": bool(yt.get("client_id")),
                       "client_secret_set": bool(settings_store.get_secret(db, "google_client_secret")),
                       "redirect_uri": s.oauth_redirect_uri,
@@ -114,6 +116,8 @@ def oauth_callback(request: Request, state: str = "", code: str = "", error: str
             ch = Channel(yt_channel_id=c["id"], title=c["title"], confirmed=False)
             db.add(ch)
         ch.yt_channel_id, ch.title = c["id"], c["title"]
+        if ch.id and ch.tokens_enc is None:      # unbinding switched it off; binding it again brings it back
+            ch.enabled = True
         ch.tokens_enc = encrypt(tok.to_json())
         ch.auth_status = "ok"
         ch.last_error = None

@@ -78,6 +78,56 @@ def test_oauth_start_and_callback(client):
         assert db.get(OAuthState, state) is None
 
 
+def test_unbound_channel_is_hidden_until_bound_again(client, monkeypatch):
+    import time
+    from urllib.parse import parse_qs, urlparse
+    from app import settings_store
+    from app.db import session_scope
+    from app.models import Channel, Job, LiveSource
+    from app.security import encrypt
+    from app.youtube import client as Y
+    _login(client)
+    tok = Y.Tokens("at", "rt", time.time() + 3600)
+    with session_scope() as db:
+        settings_store.put(db, "youtube", {"client_id": "cid.apps.googleusercontent.com"})
+        settings_store.put_secret(db, "google_client_secret", "secret")
+        ch = Channel(yt_channel_id="UC_unbind", title="unbind", confirmed=True, auth_status="ok",
+                     tokens_enc=encrypt(tok.to_json()))
+        db.add(ch)
+        db.flush()
+        src = LiveSource(platform="douyin", room_id="555000710", url="https://live.douyin.com/555000710",
+                         enabled=False, state="OFFLINE", channel_id=ch.id)
+        db.add(src)
+        db.flush()
+        job = Job(source_id=src.id, channel_id=ch.id, stage="PUBLISHED", config_snapshot={}, output={})
+        db.add(job)
+        db.flush()
+        cid, sid, jid = ch.id, src.id, job.id
+
+    def listed(path, key):
+        return cid in [c["id"] for c in client.get(path).json()[key]]
+    try:
+        assert listed("/api/v1/channels", "items") and listed("/api/v1/uploads", "channels")
+        assert client.delete(f"/api/v1/channels/{cid}").json() == {"ok": True, "archived": True}
+        assert not listed("/api/v1/channels", "items") and not listed("/api/v1/uploads", "channels")
+        with session_scope() as db:                  # the history keeps its channel, the source is free
+            assert db.get(Job, jid).channel_id == cid and db.get(LiveSource, sid).channel_id is None
+        # authorising the same YouTube channel again brings the old entry back, switched on
+        monkeypatch.setattr(Y, "exchange_code", lambda *a: tok)
+        monkeypatch.setattr(Y.Client, "my_channels", lambda self: [{"id": "UC_unbind", "title": "unbind"}])
+        r = client.get("/api/v1/oauth/youtube/start", follow_redirects=False)
+        state = parse_qs(urlparse(r.headers["location"]).query)["state"][0]
+        cb = client.get(f"/api/v1/oauth/youtube/callback?state={state}&code=x", follow_redirects=False)
+        assert "oauth=ok" in cb.headers["location"], cb.headers["location"]
+        item = next(c for c in client.get("/api/v1/channels").json()["items"] if c["id"] == cid)
+        assert item["enabled"] and item["authorized"]
+    finally:
+        with session_scope() as db:
+            for m, i in ((Job, jid), (LiveSource, sid), (Channel, cid)):
+                db.delete(db.get(m, i))
+                db.flush()
+
+
 def test_index_loads_versioned_static(client):
     """After an update browsers must fetch the new JS, not reuse cached modules."""
     from app.version import __version__

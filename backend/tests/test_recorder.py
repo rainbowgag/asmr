@@ -59,6 +59,65 @@ def test_broadcast_end_404s_raise_no_lasting_alert(monkeypatch):
     assert resolved == [("record_failing", 2)] and 2 not in rec.alerted and 2 not in rec.fail_times
 
 
+def test_unreachable_stream_node_is_retried_soon(database, monkeypatch, tmp_path):
+    """8.ylove.cc 2026-12-29: Douyin's stream host pointed at unreachable nodes; the growing delay
+    (up to 5 minutes) cost 11 minutes, and the alert stayed while the recording ran again."""
+    from app.db import session_scope
+    from app.models import AlertState, LiveSource, RecordingSession, utcnow
+    from app.services import recorder as R
+    from sqlalchemy import select
+
+    class Proc:
+        def __init__(self, alive, ran_s, err=""):
+            self._alive, self.started_at, self.err = alive, time.time() - ran_s, err
+
+        def alive(self): return self._alive
+        def returncode(self): return None if self._alive else 1
+        def stderr_tail(self, n): return self.err[-n:]
+        def list_closed_segments(self): return []
+        def recover_unlisted(self, _): return []
+        def stop_record(self): self._alive = False
+
+    monkeypatch.setattr(R, "disk_free_gb", lambda: 100.0)
+    with session_scope() as db:
+        s = LiveSource(platform="douyin", room_id="555000810", url="https://live.douyin.com/555000810",
+                       enabled=True, state="RECORDING")
+        db.add(s)
+        db.flush()
+        sess = RecordingSession(source_id=s.id, live_key="k", started_at=utcnow(), status="active", run_count=1)
+        db.add(sess)
+        db.flush()
+        sid, sess_id = s.id, sess.id
+    rec = R.Recorder()
+    monkeypatch.setattr(rec, "start", lambda src: None)
+
+    def alert_active():
+        with session_scope() as db:
+            return db.scalar(select(AlertState.active).where(AlertState.dedupe_key == f"record_failing:source:{sid}"))
+
+    def fail(err):
+        rec.active[sid] = R.Active(sid, sess_id, 0, 0, Proc(False, 5, err))
+        rec.tick()
+        return rec.retry_at[sid] - time.time()
+    try:
+        unreachable = ("[tcp @ 0x1] Connection to tcp://pull-x.example.com:80 failed: Connection timed out\n"
+                       "http://pull-x.example.com/a.flv: Connection timed out\n")
+        waits = [fail(unreachable) for _ in range(7)]
+        assert waits[0] < 11 and max(waits) <= 60 and alert_active()
+        assert fail("Server returned 404 Not Found\n") > 200           # other failures still back off
+        rec.active[sid] = R.Active(sid, sess_id, 1, 0, Proc(True, 60))
+        rec.tick()
+        assert alert_active()                                          # not proven yet
+        rec.active[sid].proc.started_at -= 100
+        rec.tick()
+        assert not alert_active() and sid in rec.active and sid not in rec.fail_times
+    finally:
+        with session_scope() as db:
+            db.delete(db.get(RecordingSession, sess_id))
+            db.flush()
+            db.delete(db.get(LiveSource, sid))
+
+
 def test_douyin_parse_enter_live_and_offline():
     live = {"status_code": 0, "data": {"user": {"nickname": "主播"}, "data": [{
         "status": 2, "id_str": "7300000000000000001", "title": "ASMR 耳かき",

@@ -11,6 +11,7 @@ The scheduler decides whether a room is live (source.state).  This service:
 from __future__ import annotations
 
 import logging
+import re
 import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -37,6 +38,10 @@ US = 1_000_000
 # answers 404) for several minutes.  Failures within this time after a long run ended are the
 # end of the broadcast, not a broken recorder: retry with backoff but raise no alert.
 END_GRACE_S = 900
+# Douyin's stream host resolves to several nodes and some may be unreachable from a server for a
+# while.  Every attempt gets a fresh node, so do not back off for long: the broadcast goes on.
+CONNECT_FAILED = re.compile(r"Connection to tcp://\S+ failed")
+CONNECT_RETRY_MAX_S = 60
 
 
 @dataclass
@@ -48,6 +53,7 @@ class Active:
     proc: RecordingProcess
     last_end_us: int = 0
     next_seq: int = 0
+    confirmed: bool = False      # ran for 2 minutes: an earlier "recording failing" alert is over
 
 
 def _minutes(hhmm: str) -> int:
@@ -126,12 +132,12 @@ class Recorder:
             db.flush()
         return sess
 
-    def _record_failure(self, src_id: int, name: str, reason: str) -> None:
+    def _record_failure(self, src_id: int, name: str, reason: str, max_delay: int = 300) -> None:
         now = time.time()
         lst = [t for t in self.fail_times.get(src_id, []) if now - t < 3600]
         lst.append(now)
         self.fail_times[src_id] = lst
-        delay = min(300, 10 * 2 ** min(5, len(lst) - 1))
+        delay = min(max_delay, 10 * 2 ** min(5, len(lst) - 1))
         self.retry_at[src_id] = now + delay
         if now - self.ended_at.get(src_id, 0.0) < END_GRACE_S:
             log.info("source %s: start failed right after the broadcast's recording ended, retry in %ss "
@@ -262,6 +268,12 @@ class Recorder:
                 log.info("source %s: stopping recording (state=%s free=%.1fGB capped=%s day_full=%s)",
                          sid, state, free, capped, day_full)
                 a.proc.stop_record()
+            elif not a.confirmed and time.time() - a.proc.started_at > 120 and a.proc.alive():
+                a.confirmed = True
+                with session_scope() as db:
+                    alerts.resolve_alert(db, "record_failing", "source", sid)
+                self.fail_times.pop(sid, None)
+                self.alerted.discard(sid)
             if not a.proc.alive():
                 self._register(a, a.proc.list_closed_segments())
                 self._register(a, a.proc.recover_unlisted(a.last_end_us))
@@ -272,8 +284,11 @@ class Recorder:
                     if ran_s >= 120:
                         self.ended_at[sid] = time.time()
                     tail = redact(a.proc.stderr_tail(600))
+                    no_conn = CONNECT_FAILED.search(a.proc.stderr_tail(4000))
                     if ran_s < 30 or rc not in (0, 255):
-                        self._record_failure(sid, name, f"录制进程退出 (code {rc})：{tail[-200:]}")
+                        self._record_failure(sid, name, ("连不上抖音的拉流节点，会自动换节点重试：" if no_conn else "")
+                                             + f"录制进程退出 (code {rc})：{tail[-200:]}",
+                                             CONNECT_RETRY_MAX_S if no_conn else 300)
                     else:
                         self.retry_at[sid] = time.time() + 5   # stream ended or hiccup: re-check quickly
                     with session_scope() as db:

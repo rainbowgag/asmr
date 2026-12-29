@@ -117,7 +117,8 @@ def _overview(db: Session) -> dict:
     cfg = settings_store.get(db, "uploads")
     channels = [{"id": c.id, "title": c.title, "enabled": c.enabled, "auth_status": c.auth_status,
                  "publish_mode": c.publish_mode}
-                for c in db.scalars(select(Channel).order_by(Channel.id))]
+                for c in db.scalars(select(Channel).order_by(Channel.id))
+                if c.tokens_enc or c.id == cfg.get("channel_id")]      # not the unbound ones
     ch = U.effective_channel(db)
     dt = U.default_template(db)
     src = U.upload_source_id(db)

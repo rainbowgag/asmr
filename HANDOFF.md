@@ -262,6 +262,10 @@ video_deleted 时，任务页隐藏“立即重试”，只保留“重新上传
 - 只有直播录像用 `adapt`（`_load_render_inputs` 中 `job.kind != "upload"`，且直播源不是本地素材库）。素材库视频、模板编辑器和发布前检查仍然严格，前端 `geometry.js` 未改。
 - 测试：`test_core.py::test_migrate_crop_aspect_change_adapts_for_live`、`test_core.py::test_zoomed_shorts_template_on_narrower_live_picture`。
 
+**拉流节点连不上（v2.14.7）**：8.ylove.cc 2026-12-29 新直播源前 6 次录制都是 `Connection to tcp://pull-x4-q5.douyincdn.com:80 failed: Connection timed out`；同一域名轮换解析到 118.26.59.228/229/234（时通时不通）和 154.94.104.4（正常），三个公共 DNS 结果相同，不是 DNS 问题。`_record_failure` 对这类失败把退避上限从 300 秒降到 60 秒（`CONNECT_RETRY_MAX_S`）；录制跑满 120 秒即解除 `record_failing`（`Active.confirmed`），不再等录制结束。测试：`test_recorder.py::test_unreachable_stream_node_is_retried_soon`。
+
+**已解除绑定的频道不再显示（v2.14.7）**：`DELETE /channels/{id}` 对有任务的频道只清空令牌并停用（任务外键需要它）。`GET /channels` 和 `/uploads` 概览现在只列出 `tokens_enc` 不为空的频道（视频上传里已选定的频道例外）；授权失效（AUTH_REQUIRED）的频道仍有令牌，照常显示。OAuth 回调遇到令牌为空的旧频道时会重新启用。测试：`test_public.py::test_unbound_channel_is_hidden_until_bound_again`。
+
 **换频道后不再制作长视频、磁盘占满（v2.14.6）**：2.yaml.uk 2026-12-17 起没有新的长视频任务，12-26 磁盘只剩 9.8 GB。
 - 长视频：`scheduler.create_jobs` 按直播源统计未完成任务，旧频道（停用/未授权）上的 #90、#102 和 #133、#138 各占满 `max_pending_jobs=2`。现在只统计 `channel_id == src.channel_id` 的任务；WAITING_MATERIAL 的长视频任务改到直播源当前的频道（1.ylove.cc #44 就是停在旧频道还用掉了新素材）。已做好的任务不自动换频道，避免内容发错地方。
 - 磁盘：`upgrade.sh` 每次都留下一个无标签镜像，2.yaml.uk 积累了 37 个。现在升级成功后按 Entrypoint + WorkingDir 识别并删除本面板的无标签镜像，保留 current / previous。
