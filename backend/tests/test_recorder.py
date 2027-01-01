@@ -118,6 +118,79 @@ def test_unreachable_stream_node_is_retried_soon(database, monkeypatch, tmp_path
             db.delete(db.get(LiveSource, sid))
 
 
+def test_flv_connection_loss_ends_the_run(tmp_path):
+    """4.flysub.org 2026-12-31: FFmpeg reconnected inside one run, the new connection's timestamps
+    were hours away and almost everything after it was dropped.  A broken FLV connection must end
+    the run (one request only) and keep what was recorded."""
+    import http.server
+    import subprocess
+    import threading
+    src = make_broadcast(tmp_path / "live.ts", 20, speech_at=[])
+    flv = tmp_path / "live.flv"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(src), "-c", "copy", "-bsf:a", "aac_adtstoasc",
+                    str(flv)], check=True)
+    data, hits = flv.read_bytes(), []
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            hits.append(self.path)
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(data) * 10))      # closed long before the end
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, *a):
+            pass
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        rp = RecordingProcess(tmp_path / "run_000", f"http://127.0.0.1:{srv.server_address[1]}/a.flv?sign=1", {}, 10)
+        rp.start_record()
+        deadline = time.time() + 30
+        while rp.alive() and time.time() < deadline:
+            time.sleep(0.2)
+        assert not rp.alive() and len(hits) == 1, (hits, rp.stderr_tail())
+        assert abs(sum(s.end_us - s.start_us for s in rp.list_closed_segments()) - 20_000_000) < 1_000_000
+        assert "-reconnect" in RecordingProcess(tmp_path, "https://x.example.com/index.m3u8?a=1", {}).build_args()
+    finally:
+        rp.stop_record()
+        srv.shutdown()
+
+
+def test_dropped_connection_is_resumed_quickly(monkeypatch):
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+    from app.services import recorder as R
+
+    src = SimpleNamespace(id=5, state="RECORDING", enabled=True, display_name="s", next_check_at=None)
+
+    class DB:
+        def scalars(self, _): return [src]
+        def get(self, *_): return src
+
+    @contextmanager
+    def scope():
+        yield DB()
+    monkeypatch.setattr(R, "session_scope", scope)
+    monkeypatch.setattr(R.settings_store, "get", lambda db, key: {"record_fail_threshold": 99, "record_fail_minutes": 999})
+    monkeypatch.setattr(R, "disk_free_gb", lambda: 100.0)
+    monkeypatch.setattr(R.alerts, "resolve_alert", lambda *a, **k: False)
+    rec = R.Recorder()
+    monkeypatch.setattr(rec, "start", lambda s: None)
+    err = "http://pull-h3.douyincdn.com/a.flv: Connection timed out\n"
+
+    def ended(ran_s, rc):
+        src.state = "RECORDING"
+        proc = SimpleNamespace(alive=lambda: False, returncode=lambda: rc, stderr_tail=lambda n: err,
+                               started_at=time.time() - ran_s, list_closed_segments=lambda: [],
+                               recover_unlisted=lambda _: [])
+        rec.active[5] = R.Active(5, 1, 0, 0, proc, last_end_us=int(ran_s * 1e6))
+        rec.tick()
+        return rec.retry_at[5] - time.time()
+    assert max(ended(10, 0) for _ in range(6)) <= 20        # broken again and again: still quick
+    assert ended(300, 1) <= 5 and 5 not in rec.fail_times    # a run that did record is no failure
+
+
 def test_douyin_parse_enter_live_and_offline():
     live = {"status_code": 0, "data": {"user": {"nickname": "主播"}, "data": [{
         "status": 2, "id_str": "7300000000000000001", "title": "ASMR 耳かき",

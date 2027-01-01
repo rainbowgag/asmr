@@ -42,6 +42,10 @@ END_GRACE_S = 900
 # while.  Every attempt gets a fresh node, so do not back off for long: the broadcast goes on.
 CONNECT_FAILED = re.compile(r"Connection to tcp://\S+ failed")
 CONNECT_RETRY_MAX_S = 60
+# The connection broke in the middle of a recording (FFmpeg does not reconnect FLV by itself, see
+# recorder.process): the broadcast goes on, so come back quickly.
+DROPPED = re.compile(r"Connection timed out|Connection reset|Input/output error|End of file")
+DROPPED_RETRY_MAX_S = 20
 
 
 @dataclass
@@ -284,13 +288,20 @@ class Recorder:
                     if ran_s >= 120:
                         self.ended_at[sid] = time.time()
                     tail = redact(a.proc.stderr_tail(600))
-                    no_conn = CONNECT_FAILED.search(a.proc.stderr_tail(4000))
-                    if ran_s < 30 or rc not in (0, 255):
+                    err = a.proc.stderr_tail(4000)
+                    no_conn = CONNECT_FAILED.search(err)
+                    # picture was being recorded before the connection broke
+                    dropped = not no_conn and a.last_end_us > 0 and DROPPED.search(err)
+                    if dropped and ran_s < 30:
+                        self._record_failure(sid, name, f"拉流连接反复中断，会自动重连：{tail[-200:]}",
+                                             DROPPED_RETRY_MAX_S)
+                    elif not dropped and (ran_s < 30 or rc not in (0, 255)):
                         self._record_failure(sid, name, ("连不上直播平台的拉流节点，会自动换节点重试：" if no_conn else "")
                                              + f"录制进程退出 (code {rc})：{tail[-200:]}",
                                              CONNECT_RETRY_MAX_S if no_conn else 300)
                     else:
                         self.retry_at[sid] = time.time() + 5   # stream ended or hiccup: re-check quickly
+                        self.fail_times.pop(sid, None)         # it did record: earlier failures are over
                     with session_scope() as db:
                         s2 = db.get(LiveSource, sid)
                         if s2.state == "RECORDING":

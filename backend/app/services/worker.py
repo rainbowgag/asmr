@@ -18,6 +18,7 @@ from .base import install_signals, loop, run_threads, setup_logging
 
 log = logging.getLogger("worker")
 US = 1_000_000
+VAD_ALERT_FILES = 3      # alert when this many recordings of a source in a row cannot be analysed
 
 
 def probe_one() -> bool:
@@ -100,9 +101,16 @@ def analyze_one() -> bool:
             f.vad_error = str(e)[:500]
             if attempts >= 3:
                 f.vad_status = "failed"   # isolated; other files continue
-                alerts.raise_alert(db, "job_failed", "source", src_id, f"语音检测连续失败：文件 #{fid}",
-                                   severity="warning", object_name=src_name,
-                                   detail={"action": "该文件已隔离，不参与选段"})
+                db.flush()
+                last = db.scalars(select(MediaFile.vad_status).where(
+                    MediaFile.source_id == src_id, MediaFile.vad_status.in_(["done", "failed"]))
+                    .order_by(MediaFile.id.desc()).limit(VAD_ALERT_FILES)).all()
+                # one damaged recording needs nobody: tell the user only when several in a row fail
+                if len(last) == VAD_ALERT_FILES and set(last) == {"failed"}:
+                    alerts.raise_alert(db, "job_failed", "source", src_id,
+                                       f"最近 {VAD_ALERT_FILES} 个录像都无法做语音检测（最新：文件 #{fid}）",
+                                       severity="warning", object_name=src_name,
+                                       detail={"action": "这些文件已隔离，不参与选段"})
         return True
     with session_scope() as db:
         f = db.get(MediaFile, fid)
@@ -119,6 +127,7 @@ def analyze_one() -> bool:
         f.vad_config_hash = cfg.config_hash()
         f.vad_status = "done"
         f.vad_error = ("; ".join(res.decode_errors[:3]))[:500] if res.decode_errors else None
+        alerts.resolve_alert(db, "job_failed", "source", src_id, note="新的录像已能正常做语音检测。")
     log.info("file %s analysed: %d speech segments", fid, len(res.segments))
     return True
 

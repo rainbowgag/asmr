@@ -262,6 +262,12 @@ video_deleted 时，任务页隐藏“立即重试”，只保留“重新上传
 - 只有直播录像用 `adapt`（`_load_render_inputs` 中 `job.kind != "upload"`，且直播源不是本地素材库）。素材库视频、模板编辑器和发布前检查仍然严格，前端 `geometry.js` 未改。
 - 测试：`test_core.py::test_migrate_crop_aspect_change_adapts_for_live`、`test_core.py::test_zoomed_shorts_template_on_narrower_live_picture`。
 
+**FFmpeg 内部重连导致录像丢失（v2.15.1）**：4.flysub.org 2026-12-31（北京时间）会话 37 录了约 97 分钟只得到 36 分钟录像，`ffmpeg.log` 有 29 万行 `invalid dropping`；会话 36 被切成 1066 个文件（1036 个不足 30 秒）。会话 37 中每次错乱都紧跟在 `Will reconnect at` 之后：`-reconnect` 让新连接的 FLV 接到同一个解复用器里，时间戳基准变了（大于 30 小时被丢弃，小于则每个关键帧切一段）。
+- `RecordingProcess.build_args`：`.flv` 不再加 `-reconnect`，断开即退出，由 recorder 开新 run（`gap_before`）；HLS 仍保留重连。
+- `Recorder.tick`：已录到内容后断线（`DROPPED`），跑满 30 秒的 5 秒后重开并清空 `fail_times`，不足 30 秒的退避上限 20 秒。
+- 告警：`worker.analyze_one` 单个文件检测失败只隔离；同一直播源最近 3 个都失败才 `job_failed:source`，之后任一文件成功即解除（以前没有任何地方解除它）。
+- 测试：`test_recorder.py::test_flv_connection_loss_ends_the_run`、`test_dropped_connection_is_resumed_quickly`、`test_vad_alert.py`。
+
 **哔哩哔哩 / 虎牙直播源（v2.15.0）**：`live_sources.platform` 取 douyin / bilibili / huya（没有新迁移），适配器 `bilibili_web`、`huya_web` 在 `backend/app/recorder/`，公共 HTTP 函数在 `web.py`。接口用法移植自 streamget（MIT，版权声明在 `huya.py` 文件头，不要删），没有增加依赖包。
 - 平台识别：`base.detect_platform(链接)`，`/sources/resolve` 按链接自动换适配器并返回 `platform`、`adapter`；纯数字房间号按所选平台解析。直播源建好后不能换平台。
 - Cookie：`cookies.candidates` 对非抖音平台只返回“专用 Cookie → 匿名（空字符串）”，抖音登录和 ttwid 绝不发给别的平台。

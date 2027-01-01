@@ -15,6 +15,7 @@ import subprocess
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlparse
 
 from ..config import get_settings
 from ..media.ffmpeg import ffprobe
@@ -49,8 +50,12 @@ class RecordingProcess:
         ua = self.headers.get("User-Agent") or self.headers.get("user-agent")
         args = [s.ffmpeg_bin, "-hide_banner", "-nostdin", "-loglevel", "warning"]
         if self.stream_url.startswith("http"):
-            args += ["-rw_timeout", "20000000", "-reconnect", "1", "-reconnect_streamed", "1",
-                     "-reconnect_delay_max", "5"]
+            args += ["-rw_timeout", "20000000"]
+            # Never let FFmpeg reconnect inside an FLV stream: the new connection may count time from
+            # another origin, and FFmpeg then drops everything ("invalid dropping") or cuts a file at
+            # every key frame.  It exits instead and the recorder starts a clean run within seconds.
+            if not urlparse(self.stream_url).path.lower().endswith(".flv"):
+                args += ["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5"]
             if ua:
                 args += ["-user_agent", ua]
             if hdr:
