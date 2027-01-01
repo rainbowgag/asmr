@@ -72,7 +72,7 @@ def collect() -> dict:
         "ffmpeg": _cmd([s.ffmpeg_bin, "-version"]).splitlines()[0] if shutil.which(s.ffmpeg_bin) else "missing",
         "encoders": {k: (k in enc) for k in ("libx264", "aac", "h264_nvenc", "h264_qsv", "h264_vaapi")},
         "network": {h: _tcp(h) for h in ("www.googleapis.com", "oauth2.googleapis.com", "live.douyin.com",
-                                          "api.openai.com")},
+                                          "api.live.bilibili.com", "mp.huya.com", "api.openai.com")},
         "data_dir_write": disk_write_speed(s.data_dir) if s.data_dir.exists() else None,
     }
 

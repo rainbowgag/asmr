@@ -20,14 +20,14 @@ from ..jobs import states as S
 from ..models import (Channel, Job, LiveSource, MediaFile, RangeReservation, RecordingSession, SpeechInterval,
                       Template, User)
 from ..notify import alerts
-from ..recorder.base import AdapterError, get_adapter
+from ..recorder.base import BUILTIN, PLATFORM_LABEL, AdapterError, detect_platform, get_adapter, platform_for
 from ..security import decrypt, encrypt, redact
 from . import serializers as ser
 from .deps import APIError, audit, current_user
 
 router = APIRouter(prefix="/api/v1/sources", tags=["sources"])
 US = 1_000_000
-ADAPTERS = ("douyin_web", "command")
+ADAPTERS = (*BUILTIN.values(), "command")
 
 
 def _tags(v: list[str]) -> list[str]:
@@ -87,14 +87,16 @@ def _get(db: Session, sid: int) -> LiveSource:
     return s
 
 
-def _cookie_for(db: Session, body: ResolveIn) -> str | None:
+def _cookie_for(db: Session, body: ResolveIn, platform: str) -> str | None:
     from ..recorder import cookies
     if body.cookie:
         return cookies.normalize_cookie(body.cookie)
     if body.source_id:
         s = db.get(LiveSource, body.source_id)
-        if s and s.cookie_enc:
+        if s and s.cookie_enc and s.platform == platform:
             return decrypt(s.cookie_enc)
+    if platform != "douyin":
+        return None                       # the shared login below is a Douyin one
     acc = cookies.get_account(db)
     if acc.cookie_enc and acc.status != "invalid":
         return decrypt(acc.cookie_enc)
@@ -113,22 +115,31 @@ def resolve(body: ResolveIn, db: Session = Depends(get_db), u: User = Depends(cu
     """Resolve a link (or room id) to a stable room id and current live status; nothing is saved."""
     if body.adapter not in ADAPTERS:
         raise APIError(422, "invalid", "未知适配器")
-    ad = get_adapter(body.adapter, body.adapter_config)
-    cookie = _cookie_for(db, body)
+    adapter = body.adapter
+    if adapter != "command":              # the link itself tells the platform; a bare number does not
+        adapter = BUILTIN.get(detect_platform(body.url) or "", adapter)
+    platform = platform_for(adapter, body.url)
+    ad = get_adapter(adapter, body.adapter_config)
+    cookie = _cookie_for(db, body, platform)
     try:
         info = ad.resolve_room(body.url, cookie)
         st = ad.get_live_status(info.room_id, cookie) if info.room_id else None
     except AdapterError as e:
         raise APIError(400, f"adapter_{e.kind}", str(e))
-    exists = db.scalar(select(LiveSource.id).where(LiveSource.room_id == info.room_id)) if info.room_id else None
-    return {"room_id": info.room_id, "display_name": info.display_name, "url": info.url,
+    exists = db.scalar(select(LiveSource.id).where(LiveSource.platform == platform,
+                                                LiveSource.room_id == info.room_id)) if info.room_id else None
+    return {"platform": platform, "platform_label": PLATFORM_LABEL[platform], "adapter": adapter,
+            "room_id": info.room_id, "display_name": info.display_name, "url": info.url,
             "candidates": info.candidates, "status": st.public() if st else None, "existing_source_id": exists}
 
 
 @router.post("")
 def create_source(body: SourceIn, db: Session = Depends(get_db), u: User = Depends(current_user)):
+    platform = platform_for(body.adapter, body.url)
+    if body.adapter != "command" and detect_platform(body.url) not in (None, platform):
+        raise APIError(422, "platform_mismatch", "链接和所选的直播平台不一致，请重新点击“解析”")
     room = body.room_id
-    if not room:
+    if not room and platform == "douyin":
         m = re.search(r"live\.douyin\.com/(\d+)", body.url)
         if not m and body.url.strip().isdigit():
             room = body.url.strip()
@@ -138,7 +149,7 @@ def create_source(body: SourceIn, db: Session = Depends(get_db), u: User = Depen
         raise APIError(422, "room_required", "请先点击“解析”获得房间号；名称搜索有多个候选时请先选定一个")
     _check_refs(db, body.template_id, body.channel_id)
     _check_refs(db, body.short_template_id, None)
-    s = LiveSource(platform="douyin", room_id=room, url=body.url.strip()[:500],
+    s = LiveSource(platform=platform, room_id=room, url=body.url.strip()[:500],
                    display_name=body.display_name, note=body.note, tags=body.tags,
                    content_tags_ja=body.content_tags_ja, content_tags_en=body.content_tags_en,
                    description=body.description, adapter=body.adapter, adapter_config=body.adapter_config,
@@ -173,6 +184,8 @@ def get_source(sid: int, db: Session = Depends(get_db), u: User = Depends(curren
 @router.put("/{sid}")
 def update_source(sid: int, body: SourceIn, db: Session = Depends(get_db), u: User = Depends(current_user)):
     s = _get(db, sid)
+    if body.adapter != "command" and body.adapter != BUILTIN.get(s.platform):
+        raise APIError(422, "platform_mismatch", "不能更换直播平台，请新建直播源")
     _check_refs(db, body.template_id, body.channel_id)
     _check_refs(db, body.short_template_id, None)
     data = body.model_dump(exclude={"room_id", "url"})

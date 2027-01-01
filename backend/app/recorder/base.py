@@ -6,6 +6,7 @@ stop_record / list_closed_segments are implemented once in
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 
 
@@ -19,7 +20,7 @@ class AdapterError(RuntimeError):
 
 @dataclass
 class RoomInfo:
-    room_id: str                 # stable identifier (Douyin web_rid)
+    room_id: str                 # stable identifier (Douyin web_rid, Bilibili / Huya room number)
     display_name: str = ""
     url: str = ""
     candidates: list[dict] = field(default_factory=list)   # when ambiguous
@@ -46,6 +47,7 @@ class LiveStatus:
 
 class RecorderAdapter:
     name = "base"
+    platform: str | None = None      # None: works for any platform (external script)
 
     def __init__(self, config: dict | None = None):
         self.config = config or {}
@@ -57,10 +59,33 @@ class RecorderAdapter:
         raise NotImplementedError
 
 
+PLATFORM_HOSTS = {"douyin": ("douyin.com", "iesdouyin.com", "amemv.com"),
+                  "bilibili": ("bilibili.com", "b23.tv"),
+                  "huya": ("huya.com",)}
+BUILTIN = {"douyin": "douyin_web", "bilibili": "bilibili_web", "huya": "huya_web"}
+PLATFORM_LABEL = {"douyin": "抖音", "bilibili": "哔哩哔哩", "huya": "虎牙"}
+
+
+def detect_platform(text: str) -> str | None:
+    """Platform of a pasted link (or share text); None for a bare room number or an unknown site."""
+    for host in re.findall(r"(?:[a-z0-9-]+\.)+[a-z]{2,}", (text or "").lower()):
+        for platform, hosts in PLATFORM_HOSTS.items():
+            if any(host == h or host.endswith("." + h) for h in hosts):
+                return platform
+    return None
+
+
+def platform_for(adapter: str, url: str) -> str:
+    """Built-in resolvers belong to one platform; for an external script the link decides."""
+    return next((p for p, a in BUILTIN.items() if a == adapter), None) or detect_platform(url) or "douyin"
+
+
 def get_adapter(name: str, config: dict | None = None) -> RecorderAdapter:
+    from .bilibili import BilibiliWebAdapter
     from .command import CommandAdapter
     from .douyin import DouyinWebAdapter
-    adapters = {DouyinWebAdapter.name: DouyinWebAdapter, CommandAdapter.name: CommandAdapter}
+    from .huya import HuyaWebAdapter
+    adapters = {a.name: a for a in (DouyinWebAdapter, BilibiliWebAdapter, HuyaWebAdapter, CommandAdapter)}
     if name not in adapters:
         raise AdapterError("config", f"unknown adapter {name}")
     return adapters[name](config)

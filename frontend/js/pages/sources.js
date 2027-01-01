@@ -1,6 +1,19 @@
 import { html, useState, useEffect, api, get, post, put, del, Btn, Badge, Field, Modal, TagInput, Switch, useApi, fmtAgo, fmtTime, fmtMin, toast, toastErr, go } from '../lib.js';
 const isPortrait = (t) => (t.spec?.canvas?.height || 0) > (t.spec?.canvas?.width || 0);
 
+// Built-in resolver, link format and cookie advice per platform
+const PLATFORMS = {
+  douyin: { label: '抖音', adapter: 'douyin_web', placeholder: 'https://live.douyin.com/房间号', cookie: 'ttwid=...; sessionid=...',
+    link: '支持 live.douyin.com/数字、v.douyin.com 分享链接（可直接粘贴整段分享文字）',
+    hint: '一般留空：公开直播间会自动用匿名身份录制' },
+  bilibili: { label: '哔哩哔哩', adapter: 'bilibili_web', placeholder: 'https://live.bilibili.com/房间号', cookie: 'SESSDATA=...',
+    link: '支持 live.bilibili.com/数字、b23.tv 分享链接',
+    hint: '留空也能录，但 B 站只给未登录用户 720P（超清）。要录原画，请填写已登录 B 站账号的 Cookie（包含 SESSDATA）；失效后自动改回匿名录制' },
+  huya: { label: '虎牙', adapter: 'huya_web', placeholder: 'https://www.huya.com/房间号', cookie: '（虎牙一般不需要）',
+    link: '支持 www.huya.com/数字，或主播的个性网址', hint: '留空即可，匿名就能录原画' },
+};
+const platformOf = (v) => (PLATFORMS[v.platform] ? v.platform : 'douyin');
+
 function SourceForm({ value, onChange, templates, channels }) {
   const v = value; const set = (k, x) => onChange({ ...v, [k]: x });
   return html`
@@ -27,11 +40,11 @@ function SourceForm({ value, onChange, templates, channels }) {
       <${Field} label="讲话阈值" hint="耳语较多可适当调低；需用样片校准"><input type="number" step="0.05" min="0.05" max="0.95" value=${v.vad_threshold} onInput=${(e) => set('vad_threshold', +e.target.value)} /><//>
       <${Field} label="成片残余讲话上限" hint="抽检超过此比例则重新选段"><input type="number" step="0.005" min="0" max="0.5" value=${v.qc_speech_ratio} onInput=${(e) => set('qc_speech_ratio', +e.target.value)} /><//>
     </div>
-    <${Field} inline><${Switch} checked=${v.use_account} onChange=${(x) => set('use_account', x)} label="使用共享的抖音登录录制（失效时自动改用匿名）" /><//>
+    ${platformOf(v) === 'douyin' && html`<${Field} inline><${Switch} checked=${v.use_account} onChange=${(x) => set('use_account', x)} label="使用共享的抖音登录录制（失效时自动改用匿名）" /><//>`}
     <details><summary class="muted small" style="cursor:pointer">录制适配器（高级）</summary>
       <div class="fields-2" style="margin-top:10px">
-        <${Field} label="适配器" hint="抖音接口变化时，可改为外部脚本（放在服务器插件目录）"><select value=${v.adapter} onChange=${(e) => set('adapter', e.target.value)}>
-          <option value="douyin_web">内置抖音网页解析</option><option value="command">外部脚本</option></select><//>
+        <${Field} label="适配器" hint="直播平台接口变化时，可改为外部脚本（放在服务器插件目录）"><select value=${v.adapter} onChange=${(e) => set('adapter', e.target.value)}>
+          <option value=${PLATFORMS[platformOf(v)].adapter}>内置${PLATFORMS[platformOf(v)].label}网页解析</option><option value="command">外部脚本</option></select><//>
         <${Field} label="适配器参数（JSON）" hint='例如 {"script":"douyin.py","interpreter":"python3"}'>
           <textarea class="code" style="min-height:60px" value=${JSON.stringify(v.adapter_config || {})}
             onChange=${(e) => { try { set('adapter_config', JSON.parse(e.target.value || '{}')); } catch { toast('JSON 格式不正确', 'err'); } }} /><//>
@@ -40,18 +53,23 @@ function SourceForm({ value, onChange, templates, channels }) {
 }
 
 const EMPTY = { url: '', room_id: '', display_name: '', note: '', tags: [], content_tags_ja: [], content_tags_en: [],
-  description: '', adapter: 'douyin_web', adapter_config: {}, template_id: null, channel_id: null, check_interval_s: 60,
+  description: '', platform: 'douyin', adapter: 'douyin_web', adapter_config: {}, template_id: null, channel_id: null, check_interval_s: 60,
   vad_threshold: 0.5, qc_speech_ratio: 0.02, use_account: true, remove_speech: true };
 
 function AddSource({ onClose, onSaved, templates, channels }) {
   const [v, setV] = useState({ ...EMPTY });
   const [cookie, setCookie] = useState('');
   const [res, setRes] = useState(null);
+  const pf = PLATFORMS[platformOf(v)];
+  const setPlatform = (p) => {
+    setRes(null);
+    setV({ ...v, platform: p, adapter: v.adapter === 'command' ? 'command' : PLATFORMS[p].adapter, room_id: '' });
+  };
   const resolve = async () => {
     const r = await post('/sources/resolve', { url: v.url, adapter: v.adapter, adapter_config: v.adapter_config, cookie: cookie || null });
     setRes(r);
     if (r.existing_source_id) toast('该直播间已在列表中', 'err');
-    setV({ ...v, room_id: r.room_id, display_name: v.display_name || r.display_name, url: r.url || v.url });
+    setV({ ...v, platform: r.platform, adapter: r.adapter, room_id: r.room_id, display_name: v.display_name || r.display_name, url: r.url || v.url });
   };
   const pick = (c) => { setV({ ...v, room_id: c.room_id, display_name: c.display_name }); setRes({ ...res, candidates: [], room_id: c.room_id }); };
   const save = async () => {
@@ -60,13 +78,15 @@ function AddSource({ onClose, onSaved, templates, channels }) {
     toast('已添加', 'ok'); onSaved(s);
   };
   return html`<${Modal} wide title="添加直播源" onClose=${onClose} footer=${html`<${Btn} onClick=${onClose}>取消<//><${Btn} kind="primary" disabled=${!v.room_id || (res && res.candidates && res.candidates.length > 1)} onClick=${save}>保存<//>`}>
-    <${Field} label="直播链接或房间号" hint="支持 live.douyin.com/数字、v.douyin.com 分享链接（可直接粘贴整段分享文字）">
-      <div class="row"><input style="flex:1" value=${v.url} onInput=${(e) => setV({ ...v, url: e.target.value })} placeholder="https://live.douyin.com/..." />
+    <${Field} label="直播链接或房间号" hint=${pf.link + '。粘贴链接会自动识别平台；只填房间号时请先选对平台'}>
+      <div class="row"><select style="width:auto" value=${platformOf(v)} onChange=${(e) => setPlatform(e.target.value)}>
+        ${Object.entries(PLATFORMS).map(([k, p]) => html`<option value=${k}>${p.label}</option>`)}</select>
+      <input style="flex:1" value=${v.url} onInput=${(e) => { setRes(null); setV({ ...v, url: e.target.value, room_id: '' }); }} placeholder=${pf.placeholder} />
       <${Btn} onClick=${resolve} disabled=${!v.url}>解析<//></div><//>
-    <${Field} label="直播源专用 Cookie（一般留空）" hint="通常留空：公开直播间会自动用匿名身份录制（已实测可录原画）">
-      <textarea class="code" style="min-height:60px" value=${cookie} onInput=${(e) => setCookie(e.target.value)} placeholder="ttwid=...; sessionid=..." /><//>
+    <${Field} label="直播源专用 Cookie（一般留空）" hint=${pf.hint}>
+      <textarea class="code" style="min-height:60px" value=${cookie} onInput=${(e) => setCookie(e.target.value)} placeholder=${pf.cookie} /><//>
     ${res && html`<div class="notice ${res.room_id ? 'ok' : 'warn'}">
-      ${res.room_id ? html`房间号 <b>${res.room_id}</b> · 主播 <b>${res.display_name || '—'}</b> · ${res.status?.is_live ? '直播中：' + (res.status.title || '') : '当前未开播'}` : '未能确定房间号'}
+      ${res.room_id ? html`${res.platform_label} · 房间号 <b>${res.room_id}</b> · 主播 <b>${res.display_name || '—'}</b> · ${res.status?.is_live ? '直播中：' + (res.status.title || '') : '当前未开播'}` : '未能确定房间号'}
       ${res.candidates && res.candidates.length > 1 && html`<div style="margin-top:8px">找到多个候选，请选择：${res.candidates.map((c) => html` <${Btn} sm onClick=${() => pick(c)}>${c.display_name} (${c.room_id})<//>`)}</div>`}
     </div>`}
     <hr/>
@@ -94,7 +114,7 @@ export function Sources() {
     <div class="card">${!data ? '加载中…' : data.items.length === 0 ? html`<div class="empty">还没有直播源。点击右上角“添加直播源”。</div>` : html`
       <div class="table-wrap"><table class="table"><thead><tr><th>名称</th><th>状态</th><th>录制身份</th><th>模板 / 频道</th><th>最近检查</th><th>启用</th><th></th></tr></thead><tbody>
       ${data.items.map((s) => html`<tr class="click" onClick=${() => go('sources/' + s.id)}>
-        <td><b>${s.display_name || s.room_id}</b><div class="muted small">房间 ${s.room_id} ${s.live_info?.title ? '· ' + s.live_info.title : ''}</div></td>
+        <td><b>${s.display_name || s.room_id}</b><div class="muted small">${PLATFORMS[platformOf(s)].label} · 房间 ${s.room_id} ${s.live_info?.title ? '· ' + s.live_info.title : ''}</div></td>
         <td><${Badge} s=${s.enabled ? s.state : 'PAUSED'} /></td>
         <td>${modeBadge(s)}</td>
         <td class="small">${tpls.data?.items.find((t) => t.id === s.template_id)?.name || html`<span class="muted">未绑定模板</span>`}<br/>
@@ -120,6 +140,7 @@ export function SourceDetail({ id }) {
   useEffect(() => { if (src.data) setV({ ...src.data }); }, [src.data]);
   if (!v || !tpls.data || !chs.data) return html`<div class="muted">加载中…</div>`;
   const s = src.data;
+  const pf = PLATFORMS[platformOf(s)];
   const save = async () => { const r = await put(`/sources/${id}`, v); src.setData(r); toast('已保存', 'ok'); };
   const doProbe = async () => { const r = await post(`/sources/${id}/probe`); setProbe(r); src.reload(); };
   const doRec = async () => { setRec(null); const r = await post(`/sources/${id}/record-test`, { seconds: 20 }); setRec(r); src.reload(); };
@@ -143,13 +164,13 @@ export function SourceDetail({ id }) {
     ${s.last_error && html`<div class="notice err">最近错误：${s.last_error}</div>`}
     <div class="grid g2">
       <div class="card"><h2>录制连接</h2>
-        <div class="kv"><div>房间号</div><div class="mono">${s.room_id}</div><div>链接</div><div><a href=${s.url} target="_blank" rel="noopener">${s.url}</a></div>
-          <div>录制身份</div><div>${modeBadge(s)} <a class="small" href="#/douyin">管理抖音登录</a></div>
+        <div class="kv"><div>平台</div><div>${pf.label}</div><div>房间号</div><div class="mono">${s.room_id}</div><div>链接</div><div><a href=${s.url} target="_blank" rel="noopener">${s.url}</a></div>
+          <div>录制身份</div><div>${modeBadge(s)} ${platformOf(s) === 'douyin' && html`<a class="small" href="#/douyin">管理抖音登录</a>`}</div>
           ${s.cookie_set && html`<div>专用 Cookie</div><div><${Badge} s=${s.cookie_status} /></div>`}<div>最近开播</div><div>${fmtTime(s.last_live_at)}</div>
           <div>下次检查</div><div>${fmtTime(s.next_check_at)}</div></div>
         <hr/>
-        <${Field} label=${s.cookie_set ? '更新专用 Cookie' : '专用 Cookie（可选，一般不需要）'} hint="一般不需要，留空即用匿名身份录制；只有需要登录才能看的直播间才填写">
-          <textarea class="code" style="min-height:60px" value=${cookie} onInput=${(e) => setCookie(e.target.value)} placeholder="ttwid=...; sessionid=..." /><//>
+        <${Field} label=${s.cookie_set ? '更新专用 Cookie' : '专用 Cookie（可选）'} hint=${pf.hint}>
+          <textarea class="code" style="min-height:60px" value=${cookie} onInput=${(e) => setCookie(e.target.value)} placeholder=${pf.cookie} /><//>
         <div class="row">
           <${Btn} kind="primary" disabled=${cookie.length < 10} onClick=${saveCookie}>保存 Cookie<//>
           ${s.cookie_set && html`<${Btn} kind="danger" onClick=${async () => { src.setData(await del(`/sources/${id}/cookie`)); }}>清除<//>`}

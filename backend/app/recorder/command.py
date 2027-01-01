@@ -7,7 +7,7 @@ without a shell:
     <script> status <room_id>     -> prints one JSON object on stdout
     <script> resolve <url_or_id>  -> prints one JSON object on stdout
 
-The account cookie is passed in the DOUYIN_COOKIE environment variable.
+The cookie, if any, is passed in the DOUYIN_COOKIE environment variable (for every platform).
 
 status JSON:  {"is_live": true, "live_key": "...", "title": "...", "anchor": "...",
                "stream_url": "https://...flv", "headers": {"Referer": "..."}}

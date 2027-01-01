@@ -21,9 +21,9 @@ v2.2 已部署在香港 VPS 并在线运行（长视频与 Shorts 都已实际�
 
 ## 1. 项目目标
 
-把抖音 ASMR 直播自动做成 YouTube 视频并发布，全程无人值守：
+把抖音 / 哔哩哔哩 / 虎牙 ASMR 直播自动做成 YouTube 视频并发布，全程无人值守：
 
-1. 匿名监测/录制抖音直播间（分段录制）；
+1. 匿名监测/录制直播间（分段录制）；
 2. Silero VAD 检测讲话，优先挑选最长的"无人讲话"片段，凑成约 60 分钟的长视频；
 3. 按模板（背景、贴纸、视频框、裁剪、背景音乐、片尾）用 FFmpeg 合成；
 4. 质检（时长、编码、音画同步、抽检是否仍有人声）；
@@ -262,6 +262,13 @@ video_deleted 时，任务页隐藏“立即重试”，只保留“重新上传
 - 只有直播录像用 `adapt`（`_load_render_inputs` 中 `job.kind != "upload"`，且直播源不是本地素材库）。素材库视频、模板编辑器和发布前检查仍然严格，前端 `geometry.js` 未改。
 - 测试：`test_core.py::test_migrate_crop_aspect_change_adapts_for_live`、`test_core.py::test_zoomed_shorts_template_on_narrower_live_picture`。
 
+**哔哩哔哩 / 虎牙直播源（v2.15.0）**：`live_sources.platform` 取 douyin / bilibili / huya（没有新迁移），适配器 `bilibili_web`、`huya_web` 在 `backend/app/recorder/`，公共 HTTP 函数在 `web.py`。接口用法移植自 streamget（MIT，版权声明在 `huya.py` 文件头，不要删），没有增加依赖包。
+- 平台识别：`base.detect_platform(链接)`，`/sources/resolve` 按链接自动换适配器并返回 `platform`、`adapter`；纯数字房间号按所选平台解析。直播源建好后不能换平台。
+- Cookie：`cookies.candidates` 对非抖音平台只返回“专用 Cookie → 匿名（空字符串）”，抖音登录和 ttwid 绝不发给别的平台。
+- 虎牙：`mp.huya.com/cache.php?m=Live&do=profileRoom` 返回的拉流地址直接用会 403，必须用 `huya.sign` 重新签名；保留原 `wsTime`（约 1 天有效），FFmpeg 断线可以重连。单条线路偶尔 403，`_pick` 先探测再选线路，探测和录制各用一份新签名。
+- B 站：`getRoomPlayInfo` 只取 H.264，顺序 FLV → fmp4(HLS) → ts。部分节点的 FLV 只有声音（文件头第 5 字节最低位为 0，实测 6 个房间中 2 个），`_pick` 录制前检查文件头，没有画面就换 HLS；匿名最高 qn=250（1280×720）。带 Cookie 却拿不到更高画质时查 `nav`，确认未登录就按 auth 失败处理，自动回退匿名。`live_status=2` 是轮播，按未开播处理。-352/-412 是风控，按网络错误退避。
+- 测试：`test_platforms.py`。
+
 **拉流节点连不上（v2.14.7）**：8.ylove.cc 2026-12-29 新直播源前 6 次录制都是 `Connection to tcp://pull-x4-q5.douyincdn.com:80 failed: Connection timed out`；同一域名轮换解析到 118.26.59.228/229/234（时通时不通）和 154.94.104.4（正常），三个公共 DNS 结果相同，不是 DNS 问题。`_record_failure` 对这类失败把退避上限从 300 秒降到 60 秒（`CONNECT_RETRY_MAX_S`）；录制跑满 120 秒即解除 `record_failing`（`Active.confirmed`），不再等录制结束。测试：`test_recorder.py::test_unreachable_stream_node_is_retried_soon`。
 
 **已解除绑定的频道不再显示（v2.14.7）**：`DELETE /channels/{id}` 对有任务的频道只清空令牌并停用（任务外键需要它）。`GET /channels` 和 `/uploads` 概览现在只列出 `tokens_enc` 不为空的频道（视频上传里已选定的频道例外）；授权失效（AUTH_REQUIRED）的频道仍有令牌，照常显示。OAuth 回调遇到令牌为空的旧频道时会重新启用。测试：`test_public.py::test_unbound_channel_is_hidden_until_bound_again`。
@@ -312,7 +319,7 @@ video_deleted 时，任务页隐藏“立即重试”，只保留“重新上传
 
 ### 7.4 其他已知限制
 
-- 抖音网页接口可能变化，备用方案是 `plugins/` 外部解析脚本。
+- 抖音、哔哩哔哩、虎牙的网页接口可能变化，备用方案是 `plugins/` 外部解析脚本。
 - VAD 无法 100% 区分耳语和口腔音，阈值需要按直播源校准。
 - `README.md` 部分内容早于 v2.x：测试数写"43 个"，中转写的是旧的 80/443 方案。以本文件为准。
 

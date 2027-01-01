@@ -15,7 +15,7 @@ function Checklist({ dash }) {
   const s = info.st;
   const steps = [
     ['管理员密码', '已在首次启动时设置', true, null],
-    ['添加直播链接', '解析抖音直播间，得到稳定房间号', info.src.length > 0, 'sources'],
+    ['添加直播链接', '解析抖音 / 哔哩哔哩 / 虎牙直播间，得到稳定房间号', info.src.length > 0, 'sources'],
     ['测试录制', '开播时点击“录制测试”，或上传一段本地录像', info.src.some((x) => !!x.cookie_mode || x.state === 'RECORDING'), 'sources'],
     ['上传背景和贴纸', 'PNG 透明贴纸会保留透明度', info.assets.length > 0, 'templates'],
     ['保存模板', '在模板编辑器里摆放视频和贴纸后保存', info.tpl.some((t) => (t.current_version || 0) >= 2), 'templates'],

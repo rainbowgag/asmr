@@ -286,7 +286,7 @@ class Recorder:
                     tail = redact(a.proc.stderr_tail(600))
                     no_conn = CONNECT_FAILED.search(a.proc.stderr_tail(4000))
                     if ran_s < 30 or rc not in (0, 255):
-                        self._record_failure(sid, name, ("连不上抖音的拉流节点，会自动换节点重试：" if no_conn else "")
+                        self._record_failure(sid, name, ("连不上直播平台的拉流节点，会自动换节点重试：" if no_conn else "")
                                              + f"录制进程退出 (code {rc})：{tail[-200:]}",
                                              CONNECT_RETRY_MAX_S if no_conn else 300)
                     else:

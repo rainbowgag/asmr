@@ -34,6 +34,7 @@ def _headers(cookie: str | None) -> dict:
 
 class DouyinWebAdapter(RecorderAdapter):
     name = "douyin_web"
+    platform = "douyin"
 
     def _client(self) -> httpx.Client:
         return httpx.Client(timeout=float(self.config.get("timeout_s", 15)), follow_redirects=False,

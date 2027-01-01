@@ -5,6 +5,9 @@ Order tried for a source:
   2. the shared Douyin login (scan-to-login), if the source uses it
   3. an anonymous ``ttwid`` cookie obtained automatically
 
+Other platforms (Bilibili, Huya) use 1 and then no cookie at all; Douyin cookies are never sent
+to them.
+
 An auth failure on the login cookie marks the login invalid, alerts once and
 falls through to anonymous recording, so a public room keeps recording at a
 possibly lower quality instead of stopping.
@@ -164,6 +167,8 @@ def candidates(db: Session, src: LiveSource) -> list[tuple[str, str | None]]:
     out: list[tuple[str, str | None]] = []
     if src.cookie_enc:
         out.append(("source", decrypt(src.cookie_enc)))
+    if src.platform != "douyin":
+        return [*out, ("anonymous", "")]      # "": a plain visitor, nothing to fetch
     if src.use_account:
         acc = db.get(DouyinAccount, ACCOUNT_ID)
         if acc and acc.cookie_enc and acc.status != "invalid":
@@ -182,7 +187,8 @@ def status_with_fallback(db_factory, src_id: int, adapter: RecorderAdapter, room
     manager yielding a session (used to record login failures)."""
     last: AdapterError | None = None
     for mode, cookie in cands:
-        if mode == "anonymous":
+        fetch_visitor = mode == "anonymous" and cookie is None
+        if fetch_visitor:
             cookie = anonymous_cookie()
         try:
             st = adapter.get_live_status(room_id, cookie)
@@ -203,7 +209,7 @@ def status_with_fallback(db_factory, src_id: int, adapter: RecorderAdapter, room
                     s = db.get(LiveSource, src_id)
                     if s is not None:
                         s.cookie_status = "invalid"
-            elif mode == "anonymous":
+            elif fetch_visitor:
                 anonymous_cookie(force=True)
             log.info("source %s: cookie mode %s rejected (%s); trying next", src_id, mode, e)
     assert last is not None
