@@ -40,7 +40,7 @@ def follow_to_room(c: httpx.Client, text: str, hosts: tuple[str, ...], pattern: 
         return s
     m = re.search(r"https?://[^\s，。]+", s)
     if not m:
-        m = re.search(r"(?:[\w-]+\.)+(?:com|tv)/[^\s，。]+", s)      # pasted without https://
+        m = re.search(r"(?:[\w-]+\.)+(?:com|tv|fan)/[^\s，。]+", s)      # pasted without https://
         if not m:
             raise AdapterError("not_found", "请输入直播间链接或数字房间号")
     url = m.group(0) if m.group(0).startswith("http") else "https://" + m.group(0)

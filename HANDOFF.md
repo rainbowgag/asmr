@@ -269,7 +269,7 @@ video_deleted 时，任务页隐藏“立即重试”，只保留“重新上传
 - 测试：`test_recorder.py::test_flv_connection_loss_ends_the_run`、`test_dropped_connection_is_resumed_quickly`、`test_vad_alert.py`。
 
 **哔哩哔哩 / 虎牙直播源（v2.15.0）**：`live_sources.platform` 取 douyin / bilibili / huya（没有新迁移），适配器 `bilibili_web`、`huya_web` 在 `backend/app/recorder/`，公共 HTTP 函数在 `web.py`。接口用法移植自 streamget（MIT，版权声明在 `huya.py` 文件头，不要删），没有增加依赖包。
-- 平台识别：`base.detect_platform(链接)`，`/sources/resolve` 按链接自动换适配器并返回 `platform`、`adapter`；纯数字房间号按所选平台解析。直播源建好后不能换平台。
+- 平台识别：`base.detect_platform(链接)`，`/sources/resolve` 按链接自动换适配器并返回 `platform`、`adapter`；纯数字房间号按所选平台解析。直播源建好后不能换平台。新增短链域名要同时改 `base.PLATFORM_HOSTS` 和适配器的 `HOSTS`（v2.15.2 加了虎牙的 `hy.fan`）；不认识的链接会落到默认的抖音适配器，返回 `adapter_not_found`。
 - Cookie：`cookies.candidates` 对非抖音平台只返回“专用 Cookie → 匿名（空字符串）”，抖音登录和 ttwid 绝不发给别的平台。
 - 虎牙：`mp.huya.com/cache.php?m=Live&do=profileRoom` 返回的拉流地址直接用会 403，必须用 `huya.sign` 重新签名；保留原 `wsTime`（约 1 天有效），FFmpeg 断线可以重连。单条线路偶尔 403，`_pick` 先探测再选线路，探测和录制各用一份新签名。
 - B 站：`getRoomPlayInfo` 只取 H.264，顺序 FLV → fmp4(HLS) → ts。部分节点的 FLV 只有声音（文件头第 5 字节最低位为 0，实测 6 个房间中 2 个），`_pick` 录制前检查文件头，没有画面就换 HLS；匿名最高 qn=250（1280×720）。带 Cookie 却拿不到更高画质时查 `nav`，确认未登录就按 auth 失败处理，自动回退匿名。`live_status=2` 是轮播，按未开播处理。-352/-412 是风控，按网络错误退避。

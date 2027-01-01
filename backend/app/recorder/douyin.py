@@ -14,7 +14,7 @@ from urllib.parse import urlencode, urlparse
 
 import httpx
 
-from ..security import check_public_url
+from ..security import UnsafeURL, check_public_url
 from .base import AdapterError, LiveStatus, RecorderAdapter, RoomInfo
 
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -50,8 +50,15 @@ class DouyinWebAdapter(RecorderAdapter):
             if not m:
                 raise AdapterError("not_found", "请输入直播间链接或数字房间号")
             url = m.group(0).rstrip("，。,.")
-            check_public_url(url, allowed_schemes=("https", "http"), allowed_hosts=ALLOWED_HOSTS, resolve=False)
-            web_rid = self._web_rid_from_url(url, cookie)
+            try:
+                check_public_url(url, allowed_schemes=("https", "http"), allowed_hosts=ALLOWED_HOSTS, resolve=False)
+            except UnsafeURL as e:         # also where links of unknown sites end up
+                raise AdapterError("not_found", "不认识这个链接。支持抖音、哔哩哔哩和虎牙的直播间链接，"
+                                                "也可以选好平台后直接填房间号") from e
+            try:
+                web_rid = self._web_rid_from_url(url, cookie)
+            except httpx.HTTPError as e:
+                raise AdapterError("network", f"打开链接失败: {type(e).__name__}") from e
         st = self.get_live_status(web_rid, cookie)
         return RoomInfo(room_id=web_rid, display_name=st.anchor, url=f"https://live.douyin.com/{web_rid}")
 

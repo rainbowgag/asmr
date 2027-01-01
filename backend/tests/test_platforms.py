@@ -100,6 +100,35 @@ def test_huya_resolve(monkeypatch):
     assert not any(r.url.host == "169.254.169.254" for r in seen)
 
 
+SHARE = '主播(房间号657309)正在直播"七星御柔~休" 分享自 @虎牙直播https://hy.fan/BRmjQpU  '
+
+
+def test_huya_app_share_text(monkeypatch):
+    """na.yaml.uk 2027-01-02: the text shared from the Huya app gave "服务器内部错误"."""
+    def handler(req):
+        if req.url.host == "hy.fan":
+            return httpx.Response(301, headers={"location": "https://m.huya.com/657309?shareid=1&source=ios"})
+        return httpx.Response(200, json=_huya())
+    _mock(monkeypatch, handler)
+    assert detect_platform(SHARE) == "huya"
+    for text in (SHARE, "hy.fan/BRmjQpU"):
+        assert HuyaWebAdapter().resolve_room(text, None).room_id == "657309"
+
+
+def test_unknown_link_is_explained(monkeypatch):
+    from app.recorder.douyin import DouyinWebAdapter
+    with pytest.raises(AdapterError) as e:                  # the default adapter gets unknown links
+        DouyinWebAdapter().resolve_room("看直播 https://live.example.com/1", None)
+    assert e.value.kind == "not_found" and "不认识" in str(e.value)
+
+    def down(req):
+        raise httpx.ConnectError("down")
+    _mock(monkeypatch, down)
+    with pytest.raises(AdapterError) as e:
+        DouyinWebAdapter().resolve_room("https://v.douyin.com/abc/", None)
+    assert e.value.kind == "network"
+
+
 # -------------------------------------------------------------- bilibili ---
 def _codec(name, qn, accept=(10000, 250)):
     return {"codec_name": name, "current_qn": qn, "accept_qn": list(accept), "base_url": "/live/a.flv?",

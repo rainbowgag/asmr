@@ -36,7 +36,7 @@ from .base import AdapterError, LiveStatus, RecorderAdapter, RoomInfo
 from .douyin import UA
 from .web import follow_to_room, get_json
 
-HOSTS = ("huya.com",)
+HOSTS = ("huya.com", "hy.fan")
 CDN_ORDER = ("TX", "HS", "AL")
 HEADERS = {"User-Agent": UA, "Referer": "https://www.huya.com/"}
 _ROOM = re.compile(r"huya\.com/(\d+)(?:[/?#]|$)")

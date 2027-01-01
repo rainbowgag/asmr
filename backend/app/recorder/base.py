@@ -61,7 +61,7 @@ class RecorderAdapter:
 
 PLATFORM_HOSTS = {"douyin": ("douyin.com", "iesdouyin.com", "amemv.com"),
                   "bilibili": ("bilibili.com", "b23.tv"),
-                  "huya": ("huya.com",)}
+                  "huya": ("huya.com", "hy.fan")}      # hy.fan: short links shared from the app
 BUILTIN = {"douyin": "douyin_web", "bilibili": "bilibili_web", "huya": "huya_web"}
 PLATFORM_LABEL = {"douyin": "抖音", "bilibili": "哔哩哔哩", "huya": "虎牙"}
 

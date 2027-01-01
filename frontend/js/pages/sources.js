@@ -10,7 +10,7 @@ const PLATFORMS = {
     link: '支持 live.bilibili.com/数字、b23.tv 分享链接',
     hint: '留空也能录，但 B 站只给未登录用户 720P（超清）。要录原画，请填写已登录 B 站账号的 Cookie（包含 SESSDATA）；失效后自动改回匿名录制' },
   huya: { label: '虎牙', adapter: 'huya_web', placeholder: 'https://www.huya.com/房间号', cookie: '（虎牙一般不需要）',
-    link: '支持 www.huya.com/数字，或主播的个性网址', hint: '留空即可，匿名就能录原画' },
+    link: '支持 www.huya.com/数字、hy.fan 分享链接，或主播的个性网址', hint: '留空即可，匿名就能录原画' },
 };
 const platformOf = (v) => (PLATFORMS[v.platform] ? v.platform : 'douyin');
 
